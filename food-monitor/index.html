@@ -230,6 +230,13 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); f
 .edit-meal { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
 .edit-meal > strong { grid-column: 1 / -1; font-size: .9rem; color: var(--dim); }
 
+.day-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 10px; align-items: center; width: 100%; min-height: 56px; padding: 10px 4px; border: 0; border-bottom: 1px solid var(--border); background: none; color: inherit; text-align: left; }
+.day-row:last-child { border-bottom: 0; }
+.day-row > span:nth-child(2) { font-size: .9rem; color: var(--dim); }
+.dlg-tiles { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.dlg-tiles .tile { min-height: 80px; }
+dialog h3 { font-size: .85rem; color: var(--dim); margin: 6px 0; }
+
 /* premium */
 .feature-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .feature { display: flex; gap: 12px; align-items: flex-start; text-decoration: none; color: inherit; margin: 0; }
@@ -1614,12 +1621,6 @@ function viewWeek() {
 
 function viewDay() {
   const date = validDate(param('date')) ?? todayIso();
-  const opts = (kind, v) => {
-    const list = selected(kind), cur = ids(v).length > 1 ? null : v;
-    const combo = ids(v).length > 1 ? `<option value="${esc(ids(v).join(','))}" selected>${label(kind, v)}</option>` : '';
-    if (cur && cur !== 'none' && !list.some(x => x.id === cur)) list.push(item(kind, cur));
-    return `<option value="">${T('notLogged')}</option>${combo}${list.map(it => `<option value="${esc(it.id)}" ${cur === it.id ? 'selected' : ''}>${it.emoji} ${esc(it.name)}</option>`).join('')}<option value="none" ${cur === 'none' ? 'selected' : ''}>🚫 ${NONE[kind].name}</option>`;
-  };
   return `
   <div class="day-head">
     <a class="icon-btn" href="${qs({ view: 'day', date: addDays(date, -1), member: param('member') })}" aria-label="${T('prevDay')}">‹</a>
@@ -1628,13 +1629,24 @@ function viewDay() {
   </div>
   ${S().members.map(m => `<section class="card"><h2>${esc(m.name)}</h2>
     ${activeMeals().map(ml => { const e = entry(date, m.id, ml.id);
-      return `<div class="edit-meal"><strong>${ml.emoji} ${ml.name}</strong>
-        <select data-change="edit-entry" data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}" data-kind="p" aria-label="${ml.name} – ${T('proteins')}">${opts('p', e?.p)}</select>
-        <select data-change="edit-entry" data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}" data-kind="c" aria-label="${ml.name} – ${T('carbs')}">${opts('c', e?.c)}</select>
-      </div>`; }).join('')}
+      return `<button class="day-row" data-act="edit-meal" data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}">
+        <strong>${ml.emoji} ${ml.name}</strong><span>${e ? `${label('p', e.p)}<br>${label('c', e.c)}` : T('notLogged')}</span><span aria-hidden="true">✏️</span></button>`; }).join('')}
   </section>`).join('')}
   ${S().premium && S().sugar.on ? sweetsCard(date) : ''}
   <div class="row-btns"><a class="btn" href="${qs({ view: 'week', date, member: param('member') })}">← ${T('week')}</a><a class="btn primary" href="${qs({ view: 'today', date: date > todayIso() ? '' : date })}">${T('quickLog')}</a></div>`;
+}
+
+// Edit one logged meal in a dialog; picks stay in a draft until saved.
+let mealDraft = null;
+function mealDialog() {
+  const { date, mid, meal, p, c } = mealDraft, ml = mealById(meal);
+  const grid = (kind, cur) => {
+    const list = [...selected(kind), ...cur.filter(id => id !== 'none' && !selectedIds(kind).includes(id)).map(id => item(kind, id)), NONE[kind]];
+    return `<h3>${T(kind === 'p' ? 'proteins' : 'carbs')}</h3><div class="tiles dlg-tiles">${list.map(it =>
+      `<button class="tile ${it.id === 'none' ? 'none' : ''} ${cur.includes(it.id) ? 'sel' : ''}" data-act="meal-pick" data-kind="${kind}" data-id="${esc(it.id)}" aria-pressed="${cur.includes(it.id)}"><span class="e">${it.emoji}</span>${esc(it.name)}</button>`).join('')}</div>`;
+  };
+  dialog(`<h2>${ml.emoji} ${ml.name} · ${esc(member(mid).name)}</h2><p class="hint">${T('maxPick')}</p>${grid('p', p)}${grid('c', c)}
+    <div class="row-btns"><button class="btn" data-act="dlg-close">${T('close')}</button><button class="btn primary" data-act="meal-save">✓ ${T('save')}</button></div>`);
 }
 
 /* ═══════════════════════════ SETTINGS ═══════════════════════════ */
@@ -1999,6 +2011,22 @@ function fillDemo() {
 /* ═══════════════════════════ EVENTS ═══════════════════════════ */
 
 const ACT = {
+  /* day edit */
+  'edit-meal'(el) {
+    const { date, mid, meal } = el.dataset, e = entry(date, mid, meal);
+    mealDraft = { date, mid, meal, p: ids(e?.p), c: ids(e?.c) };
+    mealDialog();
+  },
+  'meal-pick'(el) { const k = el.dataset.kind; mealDraft[k] = togglePick(mealDraft[k], el.dataset.id); mealDialog(); },
+  'meal-save'() {
+    const { date, mid, meal, p, c } = mealDraft;
+    $dlg.close();
+    if (!p.length && !c.length) { setEntry(date, mid, meal, null); save(); render(); toast(T('entryRemoved')); return; }
+    // a half left empty means "none", same as an explicit 🚫 tile
+    const next = { p: p.length ? pack(p) : 'none', c: c.length ? pack(c) : 'none' };
+    setEntry(date, mid, meal, next); save(); render();
+    notifyChecks(date, [mid], next);
+  },
   /* setup */
   'setup-go'(el) {
     const cur = clamp(parseInt(param('step')) || 1, 1, STEPS.length), next = +el.dataset.step;
@@ -2203,17 +2231,6 @@ const CHANGE = {
   'rem-on'(el) { S().reminder.on = el.checked; save(); render(); },
   'rem-time'(el) { if (el.value) { S().reminder.time = el.value; save(); try { localStorage.removeItem(NOTIFIED_KEY); } catch { /* ignore */ } } },
   'flow-all'(el) { flow.all = el.checked; },
-  'edit-entry'(el) {
-    const { date, mid, meal, kind } = el.dataset;
-    const cur = entry(date, mid, meal) ?? {};
-    const next = { p: cur.p ?? 'none', c: cur.c ?? 'none', [kind]: pack(el.value.split(',')) };
-    if (!el.value) {
-      // clearing one half clears the whole meal record
-      setEntry(date, mid, meal, null); save(); render(); toast(T('entryRemoved')); return;
-    }
-    setEntry(date, mid, meal, next); save(); render();
-    notifyChecks(date, [mid], next);
-  },
   premium(el) { S().premium = el.checked; save(); render(); },
   async import(el) {
     const file = el.files[0]; if (!file) return;

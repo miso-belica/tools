@@ -230,24 +230,6 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); f
 .edit-meal { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
 .edit-meal > strong { grid-column: 1 / -1; font-size: .9rem; color: var(--dim); }
 
-
-/* PROTOTYPE (throwaway) day-edit variants */
-.pa-meal { margin-bottom: 14px; }
-.pa-meal > strong { display: block; font-size: .9rem; color: var(--dim); margin-bottom: 6px; }
-.pa-line { display: grid; gap: 4px; margin-bottom: 8px; }
-.pa-line > span { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-.pa-chips { gap: 6px; } .pa-chips .chip { min-height: 36px; padding: 4px 10px; font-size: .88rem; }
-.pb-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; padding: 10px 4px; border: 0; border-bottom: 1px solid var(--border); background: none; color: inherit; min-height: 56px; }
-.pb-row:last-child { border-bottom: 0; } .pb-meal { font-weight: 600; } .pb-what { font-size: .9rem; color: var(--dim); }
-.pb-tiles { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-bottom: 10px; } .pb-tiles .tile { min-height: 80px; }
-dialog h3 { font-size: .85rem; color: var(--dim); margin: 6px 0; }
-.pc-meal { margin-bottom: 12px; } .pc-meal > strong { display: block; font-size: .9rem; color: var(--dim); margin-bottom: 4px; }
-.pc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
-.pc-pill { padding: 4px 4px 4px 10px; font-size: .9rem; } .pc-x { border: 0; background: none; width: 28px; height: 28px; font-size: 1.1rem; color: var(--muted); }
-.pc-add { width: auto; min-height: 34px; padding: 2px 8px; border-radius: 999px; border: 1.5px dashed var(--accent); background: transparent; color: var(--accent); font-weight: 600; font-size: .88rem; }
-.proto-bar { position: fixed; z-index: 99; left: 50%; bottom: 84px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 999px; background: #111; color: #fff; box-shadow: 0 6px 20px rgb(0 0 0 / .35); font: 600 .85rem system-ui; white-space: nowrap; }
-.proto-bar button { border: 0; background: #333; color: #fff; width: 32px; height: 32px; border-radius: 50%; font-size: 1rem; }
-
 /* premium */
 .feature-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .feature { display: flex; gap: 12px; align-items: flex-start; text-decoration: none; color: inherit; margin: 0; }
@@ -1440,47 +1422,6 @@ function viewWeek() {
   </a>`).join('')}`;
 }
 
-
-/* ═══════════ PROTOTYPE (throwaway): multi-pick in day edit, ?variant=A|B|C ═══════════ */
-const PROTO_VARIANTS = { A: 'Čipy priamo v riadku', B: 'Ťuk → okno s dlaždicami', C: 'Pilulky + pridať' };
-const protoVariant = () => PROTO_VARIANTS[param('variant')] ? param('variant') : 'A';
-const protoKinds = (date, m, ml) => ['p', 'c'].map(kind => ({ kind, cur: ids(entry(date, m.id, ml.id)?.[kind]), list: [...selected(kind), NONE[kind]] }));
-const protoData = (date, m, ml, kind) => `data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}" data-kind="${kind}"`;
-const PROTO_ROW = {
-  // A: every option visible as a toggle chip; tap toggles, no extra screen
-  A: (date, m, ml) => `<div class="pa-meal"><strong>${ml.emoji} ${ml.name}</strong>
-    ${protoKinds(date, m, ml).map(({ kind, cur, list }) => `<div class="pa-line"><span>${T(kind === 'p' ? 'proteins' : 'carbs')}</span><div class="chips pa-chips">${
-      list.map(it => `<button class="chip" aria-pressed="${cur.includes(it.id)}" data-act="proto-toggle" data-id="${esc(it.id)}" ${protoData(date, m, ml, kind)}>${it.emoji} ${esc(it.name)}</button>`).join('')}</div></div>`).join('')}
-  </div>`,
-  // B: compact summary row; tap opens the same tile grid as quick logging
-  B: (date, m, ml) => { const e = entry(date, m.id, ml.id);
-    return `<button class="pb-row" data-act="proto-sheet" ${protoData(date, m, ml, 'p')}>
-      <span class="pb-meal">${ml.emoji} ${ml.name}</span>
-      <span class="pb-what">${e ? `${label('p', e.p)}<br>${label('c', e.c)}` : `<em>${T('notLogged')}</em>`}</span><span class="pb-go">✏️</span></button>`; },
-  // C: current picks as removable pills, ＋ dropdown adds another
-  C: (date, m, ml) => `<div class="pc-meal"><strong>${ml.emoji} ${ml.name}</strong>
-    ${protoKinds(date, m, ml).map(({ kind, cur, list }) => `<div class="pc-line">${
-      cur.map(id => `<span class="entry-pill pc-pill">${item(kind, id).emoji} ${esc(item(kind, id).name)} <button class="pc-x" data-act="proto-toggle" data-id="${esc(id)}" ${protoData(date, m, ml, kind)} aria-label="${T('remove') ?? '×'}">×</button></span>`).join('')}
-      ${cur.length < MAX_PICK && !cur.includes('none') ? `<select class="pc-add" data-change="proto-add" ${protoData(date, m, ml, kind)} aria-label="${T('add')}"><option value="">＋ ${T(kind === 'p' ? 'proteins' : 'carbs')}</option>${list.filter(it => !cur.includes(it.id)).map(it => `<option value="${esc(it.id)}">${it.emoji} ${esc(it.name)}</option>`).join('')}</select>` : ''}
-    </div>`).join('')}
-  </div>`,
-};
-function protoToggle({ date, mid, meal, kind }, id) {
-  const cur = entry(date, mid, meal) ?? {};
-  const list = togglePick(ids(cur[kind]).filter(x => x !== 'none' || id === 'none'), id);
-  const next = { p: cur.p ?? 'none', c: cur.c ?? 'none', [kind]: list.length ? pack(list) : 'none' };
-  if (next.p === 'none' && next.c === 'none' && !list.includes('none')) setEntry(date, mid, meal, null);
-  else { setEntry(date, mid, meal, next); notifyChecks(date, [mid], next); }
-  save();
-}
-function protoSheet(d) {
-  const e = entry(d.date, d.mid, d.meal) ?? {}, ml = mealById(d.meal);
-  const grid = kind => `<h3>${T(kind === 'p' ? 'proteins' : 'carbs')}</h3><div class="tiles pb-tiles">${[...selected(kind), NONE[kind]].map(it =>
-    `<button class="tile ${it.id === 'none' ? 'none' : ''} ${ids(e[kind]).includes(it.id) ? 'sel' : ''}" data-act="proto-sheet-pick" data-id="${esc(it.id)}" data-date="${d.date}" data-mid="${d.mid}" data-meal="${d.meal}" data-kind="${kind}"><span class="e">${it.emoji}</span>${esc(it.name)}</button>`).join('')}</div>`;
-  dialog(`<h2>${ml.emoji} ${ml.name} · ${esc(member(d.mid).name)}</h2><p class="hint">${T('maxPick')}</p>${grid('p')}${grid('c')}
-    <div class="row-btns"><button class="btn primary" data-act="proto-sheet-close">✓ ${T('save')}</button></div>`);
-}
-
 /* ═══════════════════════════ DAY EDIT ═══════════════════════════ */
 
 function viewDay() {
@@ -1498,10 +1439,13 @@ function viewDay() {
     <a class="icon-btn" href="${qs({ view: 'day', date: addDays(date, 1), member: param('member') })}" aria-label="${T('nextDay')}">›</a>
   </div>
   ${S().members.map(m => `<section class="card"><h2>${esc(m.name)}</h2>
-    ${activeMeals().map(ml => PROTO_ROW[protoVariant()](date, m, ml, opts)).join('')}
+    ${activeMeals().map(ml => { const e = entry(date, m.id, ml.id);
+      return `<div class="edit-meal"><strong>${ml.emoji} ${ml.name}</strong>
+        <select data-change="edit-entry" data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}" data-kind="p" aria-label="${ml.name} – ${T('proteins')}">${opts('p', e?.p)}</select>
+        <select data-change="edit-entry" data-date="${date}" data-mid="${m.id}" data-meal="${ml.id}" data-kind="c" aria-label="${ml.name} – ${T('carbs')}">${opts('c', e?.c)}</select>
+      </div>`; }).join('')}
   </section>`).join('')}
   ${S().premium && S().sugar.on ? sweetsCard(date) : ''}
-  <div class="proto-bar"><button data-act="proto-switch" data-d="-1" aria-label="Predošlý variant">‹</button>PROTOTYP ${protoVariant()} · ${PROTO_VARIANTS[protoVariant()]}<button data-act="proto-switch" data-d="1" aria-label="Ďalší variant">›</button></div>
   <div class="row-btns"><a class="btn" href="${qs({ view: 'week', date, member: param('member') })}">← ${T('week')}</a><a class="btn primary" href="${qs({ view: 'today', date: date > todayIso() ? '' : date })}">${T('quickLog')}</a></div>`;
 }
 
@@ -1859,11 +1803,6 @@ function fillDemo() {
 /* ═══════════════════════════ EVENTS ═══════════════════════════ */
 
 const ACT = {
-  'proto-toggle'(el) { protoToggle(el.dataset, el.dataset.id); render(); },
-  'proto-sheet'(el) { protoSheet(el.dataset); },
-  'proto-sheet-pick'(el) { protoToggle(el.dataset, el.dataset.id); protoSheet(el.dataset); },
-  'proto-sheet-close'() { $dlg.close(); render(); },
-  'proto-switch'(el) { const k = Object.keys(PROTO_VARIANTS), i = (k.indexOf(protoVariant()) + +el.dataset.d + k.length) % k.length; go(qs({ view: 'day', date: param('date'), variant: k[i] })); },
   /* setup */
   'setup-go'(el) {
     const cur = clamp(parseInt(param('step')) || 1, 1, STEPS.length), next = +el.dataset.step;
@@ -2019,7 +1958,6 @@ const ACT = {
 };
 
 const CHANGE = {
-  'proto-add'(el) { if (el.value) protoToggle(el.dataset, el.value); render(); },
   'alert-on'(el) { if (el.checked) S().alerts[el.dataset.id] = REC_ALERTS[el.dataset.id] ?? 4; else delete S().alerts[el.dataset.id]; save(); render(); },
   'meal-time'(el) { if (el.value) { S().mealTimes = { ...S().mealTimes, [el.dataset.id]: el.value }; save(); } },
   'rem-on'(el) { S().reminder.on = el.checked; save(); render(); },
@@ -2109,10 +2047,6 @@ document.addEventListener('click', e => {
   if (a && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); go(a.getAttribute('href')); return; }
   const el = e.target.closest('[data-act]');
   if (el && ACT[el.dataset.act]) { e.preventDefault(); ACT[el.dataset.act](el, e); }
-});
-document.addEventListener('keydown', e => {
-  if (param('view') !== 'day' || e.target.closest('input,textarea,select,[contenteditable]') || $dlg.open) return;
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ACT['proto-switch']({ dataset: { d: e.key === 'ArrowLeft' ? -1 : 1 } });
 });
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el) CHANGE[el.dataset.change]?.(el, e); });
 document.addEventListener('input', e => {

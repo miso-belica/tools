@@ -59,6 +59,8 @@
     overflow: auto; font-size: .8rem; tab-size: 2; }
   details caption { text-align: left; color: var(--muted); }
   #fields li.variant { grid-column: 1 / -1; border-color: var(--accent); margin-top: .5rem; }
+  .badge { display: inline-block; font: 600 .75rem system-ui, sans-serif; padding: .1em .6em; border-radius: 99px;
+    background: var(--accent); color: var(--bg); vertical-align: middle; }
   .five { display: grid; grid-template-columns: repeat(5, 1fr); margin: 0 0 .3rem; font-size: .8rem; text-align: center; }
   .five div:first-child { text-align: left; } .five div:last-child { text-align: right; }
   .five dt { color: var(--muted); } .five dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -120,7 +122,7 @@ addEventListener('unhandledrejection', (e) => showError(e.reason))
 </script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=5' // bump when infer.js changes: a cached old copy breaks the import
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=6' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -267,9 +269,9 @@ function strHtml(node) {
 
 function fieldHtml(f) {
   if (f.variant) return `<li class="variant" data-parent="${esc(f.parent)}">
-    <div class="path">${esc(f.key)} = ${esc(JSON.stringify(f.value))}</div>
-    <div class="row"><span class="muted">variant of ${esc(f.parent || 'root')} · ${f.count} rows (${pct(f.count, f.total)})</span>
-      <button data-unsplit>Stop splitting</button></div>
+    <div class="row"><span class="badge">${esc(f.badge)}</span>
+      <span class="muted">${f.count} rows (${pct(f.count, f.total)}) · fields only this variant has</span>
+      <button data-unsplit style="margin-left:auto">Stop splitting</button></div>
   </li>`
   const { node, decision: d, path } = f
   const types = [node.strings && 'string', node.floats ? 'number' : node.ints && 'integer', node.bools && 'boolean'].filter(Boolean)
@@ -288,7 +290,7 @@ function fieldHtml(f) {
     .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td><td>${pct(count(v), node.strings)}</td></tr>`).join('')
   const ov = overrides[path]
   return `<li data-path="${esc(path)}" data-parent="${esc(f.parent ?? '')}" data-key="${esc(f.key ?? '')}" class="${d?.leaks.length || f.numEnum ? 'leak' : ''}">
-    <div class="path">${esc(path || '(root)')}</div>
+    <div class="path">${esc(f.label || '(root)')}${f.badge ? ` <span class="badge">${esc(f.badge)}</span>` : ''}</div>
     <div class="bar" role="img" aria-label="${esc(stats)}">${seg('ok', node.count - node.nulls - bad)}${seg('bad', bad)}${seg('nul', node.nulls)}</div>
     ${d ? `<div class="row">
       <select aria-label="Type of ${esc(path)}">${typeOptions(f)}</select>
@@ -309,8 +311,9 @@ function fieldHtml(f) {
 }
 
 function render() {
-  const { schema, fields } = build(root, overrides)
-  $('fields').innerHTML = fields.map(fieldHtml).join('')
+  const { schema, fields, empty } = build(root, overrides)
+  $('fields').innerHTML = fields.map(fieldHtml).join('') + (empty.length
+    ? `<li class="variant muted">${empty.length} always-empty field${empty.length > 1 ? 's' : ''} hidden: ${empty.map((p) => `<code>${esc(p)}</code>`).join(', ')}</li>` : '')
   outText = document.querySelector('[name=out]:checked').value === 'ts'
     ? `type Root = ${toTS(schema)}\n`
     : JSON.stringify(schema, null, 2) + '\n'
@@ -321,8 +324,10 @@ function render() {
   const html = esc(outText)
   $('out').innerHTML = tokens.length ? html.replace(new RegExp(tokens.join('|'), 'g'), '<mark>$&</mark>') : html
   $('leaks').innerHTML = enums.length
-    ? `Values from the data are in the output (text ones <mark>highlighted</mark>): ${enums.map((f) => `<code>${esc(f.path)}</code>`).join(', ')}. Change the type to remove them.`
+    ? `Values from the data are in the output (text ones <mark>highlighted</mark>): ${enums.map((f) => `<code>${esc(f.label)}</code>`).join(', ')}. Change the type to remove them.`
     : 'No values from the data in this output; only field names.'
+  const splitKeys = [...new Set(fields.filter((f) => f.variant).map((f) => f.key))]
+  if (splitKeys.length) $('leaks').innerHTML += ` The values of the discriminator ${splitKeys.map((k) => `<code>${esc(k)}</code>`).join(', ')} are in the output too.`
 }
 
 $('fields').addEventListener('change', (e) => {

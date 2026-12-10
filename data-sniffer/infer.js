@@ -253,13 +253,16 @@ function mapKeys(node) {
 /** -> { schema, fields }: JSON Schema plus one entry per scalar field for the UI. */
 export function build(root, overrides = {}) {
   const fields = []
+  const empty = [] // always-null fields: kept in the schema, hidden from the field list
   const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', ...walk(root, '', { count: root.count, raw: '' }) }
-  return { schema, fields }
+  return { schema, fields, empty }
 
-  // `path` is what the UI shows and overrides are keyed by; `raw` is the path `add` saw (no variant tags), which splits are keyed by
-  function walk(node, path, { count, raw, parent, key } = {}) {
+  // `path` is unique and keys the overrides; `label` is what the UI shows (no variant tag, that goes in `badge`);
+  // `raw` is the path `add` saw, which splits are keyed by
+  function walk(node, path, { count, raw, parent, key, label = path, badge } = {}) {
     const alts = []
-    const field = { path, node, parent, key, present: count ? node.count / count : 1 }
+    const field = { path, label, badge, node, parent, key, present: count ? node.count / count : 1 }
+    const sub = (suffix) => ({ raw: raw === undefined ? undefined : raw + suffix, label: label + suffix, badge })
     if (node.strings) {
       field.decision = decide(node, overrides[path])
       alts.push(...stringAlts(node, field.decision))
@@ -274,34 +277,48 @@ export function build(root, overrides = {}) {
       alts.push(t)
     }
     if (node.bools) alts.push({ type: 'boolean' })
-    if (alts.length || (node.nulls && !node.objects && !node.arrays)) fields.push(field)
-    const object = (o, base, tag) => {
+    if (alts.length) fields.push(field)
+    else if (node.nulls && !node.objects && !node.arrays) empty.push(label)
+    // schema of an object with `props`; children get paths under `base`
+    const object = (props, objects, base, { tag, strict = true } = {}) => {
       const properties = {}, required = []
-      for (const [k, p] of o.props) {
-        const childRaw = raw === undefined ? undefined : raw ? `${raw}.${k}` : k
+      for (const [k, p] of props) {
+        const dot = (x) => (x ? `${x}.${k}` : k)
         properties[k] = tag && k === node.splitKey
           ? { const: tag.value }
-          : walk(p, base ? `${base}.${k}` : k, { count: o.objects, raw: childRaw, parent: raw, key: k })
-        if (p.count === o.objects) required.push(k)
+          : walk(p, dot(base), { count: objects, raw: raw === undefined ? undefined : dot(raw), parent: raw, key: k, label: dot(label), badge: tag?.badge ?? badge })
+        if (p.count === objects) required.push(k)
       }
-      return { type: 'object', properties, required, additionalProperties: false }
+      return { type: 'object', properties, required, ...(strict && { additionalProperties: false }) }
     }
     if (node.variants) {
       // shortcut: a split object is never map-collapsed or merged; its path cannot sit inside a collapsed map
-      for (const [value, o] of [...node.variants].sort((a, b) => b[1].objects - a[1].objects)) {
+      const variants = [...node.variants].sort((a, b) => b[1].objects - a[1].objects)
+      const live = (p) => p && p.nulls < p.count
+      const kind = (p) => [p.strings && decide(p).kind.replace(/^(?!f:).*/, 'string'), p.nums.length && 'number', p.bools && 'boolean', p.objects && 'object', p.arrays && 'array'].filter(Boolean).join()
+      const keys = [...new Set(variants.flatMap(([, o]) => [...o.props.keys()]))].filter((k) => k !== node.splitKey)
+      // a field with values of the same kind in every variant is described once, for all of them
+      const shared = keys.filter((k) => variants.every(([, o]) => live(o.props.get(k))) && new Set(variants.map(([, o]) => kind(o.props.get(k)))).size === 1)
+      const common = new Map(shared.map((k) => [k, variants.reduce((m, [, o]) => merge(m, o.props.get(k)), newNode())]))
+      const union = shared.length ? object(common, node.objects, path, { strict: false }) : { type: 'object' }
+      union.anyOf = variants.map(([value, o]) => {
         const tag = { variant: true, path: `${path}<${node.splitKey}=${JSON.stringify(value)}>`, parent: raw, key: node.splitKey, value, count: o.objects, total: node.objects }
+        tag.badge = `${node.splitKey} = ${JSON.stringify(value)}`
         fields.push(tag)
-        alts.push(object(o, tag.path, tag))
-      }
+        // fields that are always empty in this variant are left out of it
+        const own = [...o.props].filter(([k, p]) => k === node.splitKey || (live(p) && !shared.includes(k)))
+        return object(own, o.objects, tag.path, { tag, strict: false })
+      })
+      alts.push(union)
     } else if (node.objects) {
       const map = mapKeys(node)
       if (map) {
         const value = [...node.props.values()].reduce(merge, newNode())
         const names = map.format === 'integer' ? { pattern: '^\\d+$' } : map.format && { format: map.format }
-        alts.push({ type: 'object', ...(names && { propertyNames: names }), additionalProperties: walk(value, path + '{}') })
-      } else alts.push(object(node, path))
+        alts.push({ type: 'object', ...(names && { propertyNames: names }), additionalProperties: walk(value, path + '{}', { label: label + '{}', badge }) })
+      } else alts.push(object(node.props, node.objects, path))
     }
-    if (node.arrays) alts.push({ type: 'array', ...(node.items && { items: walk(node.items, path + '[]', { raw: raw === undefined ? undefined : raw + '[]' }) }) })
+    if (node.arrays) alts.push({ type: 'array', ...(node.items && { items: walk(node.items, path + '[]', sub('[]')) }) })
     if (!alts.length) return node.nulls ? { type: 'null' } : {}
     if (alts.length > 1) return { anyOf: node.nulls ? [...alts, { type: 'null' }] : alts }
     const s = alts[0]
@@ -315,7 +332,13 @@ export function build(root, overrides = {}) {
 
 /** JSON Schema (the subset `build` emits) -> TypeScript type expression. */
 export function toTS(s, ind = '') {
-  if (s.anyOf) return s.anyOf.map((x) => toTS(x, ind)).join(' | ')
+  if (s.anyOf) {
+    const union = s.anyOf.map((x) => toTS(x, ind)).join(' | ')
+    if (!s.properties) return union
+    // split object: shared fields & (variant | variant)
+    const base = `${toTS({ ...s, anyOf: undefined, type: 'object' }, ind)} & (${union})`
+    return [].concat(s.type).includes('null') ? `(${base}) | null` : base
+  }
   if ('const' in s) return JSON.stringify(s.const)
   const types = [].concat(s.type ?? [])
   const t = types.find((x) => x !== 'null')

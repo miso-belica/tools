@@ -71,16 +71,30 @@ assert.deepEqual([st.outliersLow, st.outliersHigh, st.whiskerHi, st.dots], [0, 1
 const ss = strStats(add(newNode(), ['Active', 'active', 'active ', 'x', '2025-09-04', '2024-01-02T10:00:00Z', '2026-03-01']).items)
 assert.deepEqual(ss, { minLen: 1, maxLen: 20, padded: 1, variants: 1, example: ['Active', 'active', 'active '], dateMin: '2024-01-02T10:00:00Z', dateMax: '2026-03-01' })
 
-// discriminated union: split rows by a field, each variant gets its own fields and stats
-const rows = Array.from({ length: 30 }, (_, i) => (i % 3 ? { type: 0, glucose: 5 + i } : { type: 1, note: `n${i}` }))
+// discriminated union: split rows by a field; shared fields are described once, the rest per variant
+const rows = Array.from({ length: 30 }, (_, i) => ({ dev: 'X' + i, type: i % 3 ? 0 : 1, glucose: i % 3 ? 5 + i : null, note: i % 3 ? null : `n${i}`, never: null }))
 const split = build(add(newNode(), rows, { '[]': 'type' }))
-assert.deepEqual(split.schema.items.anyOf.map((v) => [v.properties.type, Object.keys(v.properties), v.required]), [
-  [{ const: 0 }, ['type', 'glucose'], ['type', 'glucose']],
-  [{ const: 1 }, ['type', 'note'], ['type', 'note']],
+const un = split.schema.items
+assert.deepEqual([Object.keys(un.properties), un.required, un.additionalProperties], [['dev'], ['dev'], undefined])
+assert.deepEqual(un.anyOf.map((v) => [v.properties.type, Object.keys(v.properties)]), [
+  [{ const: 0 }, ['type', 'glucose']],
+  [{ const: 1 }, ['type', 'note']],
 ])
-assert.deepEqual(split.fields.map((f) => f.path), ['[]<type=0>', '[]<type=0>.glucose', '[]<type=1>', '[]<type=1>.note'])
-assert.deepEqual([split.fields[0].count, split.fields[0].total, split.fields[1].parent, split.fields[1].key], [20, 30, '[]', 'glucose'])
-assert.match(toTS(split.schema), /type: 0\n\s+glucose: number/)
+assert.deepEqual(split.fields.map((f) => [f.path, f.label, f.badge]), [
+  ['[].dev', '[].dev', undefined],
+  ['[]<type=0>', undefined, 'type = 0'],
+  ['[]<type=0>.glucose', '[].glucose', 'type = 0'],
+  ['[]<type=1>', undefined, 'type = 1'],
+  ['[]<type=1>.note', '[].note', 'type = 1'],
+])
+assert.deepEqual([split.fields[1].count, split.fields[1].total, split.fields[2].parent, split.fields[2].key, split.fields[0].node.count], [20, 30, '[]', 'glucose', 30])
+assert.match(toTS(split.schema), /dev: string.*\n\} & \(\{\n\s+type: 0\n\s+glucose: number/)
+
+// always-null fields stay in the schema but are hidden from the field list
+const plain = build(add(newNode(), rows))
+assert.deepEqual(plain.empty, ['[].never'])
+assert.deepEqual(plain.schema.items.properties.never, { type: 'null' })
+assert.ok(!plain.fields.some((f) => f.path === '[].never'))
 
 // numeric enum override
 const numEnum = build(add(newNode(), rows), { '[].type': { num: 'enum' } })

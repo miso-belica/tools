@@ -10,7 +10,8 @@ const users = Array.from({ length: 60 }, (_, i) => ({
   created: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T10:00:00Z`,
   order: `AB-${1000 + i}`,
   token: (i * 7919 + 12345).toString(36) + 'Zx9',
-  mostlyEmail: i ? `u${i}@example.com` : 'n/a',
+  mostlyEmail: i % 10 ? `u${i}@example.com` : 'n/a',
+  emailOrJunk: i ? `u${i}@example.com` : 'call me',
   bio: 'word '.repeat(i % 9) + i,
   age: 20 + i,
   ...(i % 5 ? {} : { note: `free text number ${i} here` }),
@@ -28,7 +29,11 @@ assert.deepEqual(u.status.enum, ['active', 'banned', 'pending'])
 assert.equal(u.created.format, 'date-time')
 assert.equal(u.order.pattern, '^\\p{Lu}{2}\\-\\d{4}$')
 assert.match(u.token.pattern, /^\^\[\\p\{L\}\\d\]\{\d+,\d+\}\$$/) // mixed letters/digits fall back to the coarse mask
-assert.deepEqual(u.mostlyEmail, { type: 'string', description: '98% email' })
+// a mostly-matching format keeps the format and describes the leftovers separately
+assert.deepEqual(u.mostlyEmail, { anyOf: [{ type: 'string', format: 'email' }, { type: 'string', enum: ['n/a'] }] })
+assert.deepEqual(u.emailOrJunk, { anyOf: [{ type: 'string', format: 'email' }, { type: 'string' }] })
+assert.deepEqual(fields.find((f) => f.path === 'users[].mostlyEmail').decision.leaks, ['n/a'])
+assert.match(toTS(schema), /mostlyEmail: string \/\* email \*\/ \| "n\/a"/)
 assert.deepEqual(u.bio, { type: 'string' })
 assert.equal(u.age.type, 'integer')
 assert.ok(!schema.properties.users.items.required.includes('note'))

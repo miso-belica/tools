@@ -167,7 +167,7 @@ function typeOptions(f) {
   const { node, decision: d } = f
   const sel = overrides[f.path]?.kind ?? 'auto'
   const label = (k) => k.startsWith('f:') ? k.slice(2) : k === 'pattern' ? `pattern /${d.pat.regex}/` : k
-  const opts = [['auto', `Auto: ${label(d.auto)}`], ['string', 'string']]
+  const opts = [['auto', `Auto: ${d.autoLabel}`], ['string', 'string']]
   for (const fmt in FORMATS) opts.push(['f:' + fmt, `${fmt} (${pct(node.formats[fmt] ?? 0, node.strings)})`])
   if (d.pat) opts.push(['pattern', `${label('pattern')} (${pct(d.pat.n, node.strings)})`])
   if (!node.overflow && node.values.size <= 100) opts.push(['enum', `enum (${node.values.size} values, shown in output)`])
@@ -191,7 +191,7 @@ function fieldHtml(f) {
   const top = (map, n, count) => [...map].sort((a, b) => count(b[1]) - count(a[1])).slice(0, n)
     .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td></tr>`).join('')
   const ov = overrides[path]
-  return `<li data-path="${esc(path)}" class="${d?.kind === 'enum' ? 'leak' : ''}">
+  return `<li data-path="${esc(path)}" class="${d?.leaks.length ? 'leak' : ''}">
     <div class="path">${esc(path || '(root)')}</div>
     <div class="bar" role="img" aria-label="${esc(stats)}">${seg('ok', node.count - node.nulls - bad)}${seg('bad', bad)}${seg('nul', node.nulls)}</div>
     ${d ? `<div class="row">
@@ -215,8 +215,8 @@ function render() {
     ? `type Root = ${toTS(schema)}\n`
     : JSON.stringify(schema, null, 2) + '\n'
   // highlight every data value that reaches the output (enum members)
-  const enums = fields.filter((f) => f.decision?.kind === 'enum')
-  const tokens = [...new Set(enums.flatMap((f) => [...f.node.values.keys()].map((v) => esc(JSON.stringify(v)))))]
+  const enums = fields.filter((f) => f.decision?.leaks.length)
+  const tokens = [...new Set(enums.flatMap((f) => f.decision.leaks.map((v) => esc(JSON.stringify(v)))))]
     .sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   const html = esc(outText)
   $('out').innerHTML = tokens.length ? html.replace(new RegExp(tokens.join('|'), 'g'), '<mark>$&</mark>') : html

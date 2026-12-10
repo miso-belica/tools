@@ -68,15 +68,15 @@ export function add(node, v) {
   return node
 }
 
-function addString(node, s) {
-  node.strings++
-  bumpValue(node, s, 1)
+function addString(node, s, n = 1) {
+  node.strings += n
+  bumpValue(node, s, n)
   const f = detectFormat(s)
-  if (f) node.formats[f] = (node.formats[f] ?? 0) + 1
+  if (f) node.formats[f] = (node.formats[f] ?? 0) + n
   const runs = maskRuns(s)
   if (!runs) return
-  bumpMask(node.masks, runs)
-  bumpMask(node.coarse, coarsen(runs))
+  bumpMask(node.masks, runs, n)
+  bumpMask(node.coarse, coarsen(runs), n)
 }
 
 function bumpValue(node, s, n) {
@@ -161,9 +161,19 @@ export function decide(node, ov = {}) {
       : pat && !mostly && node.strings >= MIN_PATTERN_SAMPLES && pat.n >= PATTERN_COVERAGE * node.strings
         ? 'pattern'
         : 'string'
-  let kind = ov.kind && ov.kind !== 'auto' ? ov.kind : auto
+  // mostly one format: describe the leftovers (sentinels like "n/a") on their own
+  let rest
+  if (auto === 'string' && mostly) {
+    const left = newNode()
+    for (const [v, n] of node.values) if (!FORMATS[topFormat].test(v)) addString(left, v, n)
+    left.overflow = node.overflow
+    rest = { format: topFormat, node: left, decision: decide(left) }
+  }
+  const isAuto = !ov.kind || ov.kind === 'auto'
+  let kind = isAuto ? auto : ov.kind
   if ((kind === 'enum' && node.overflow) || (kind === 'pattern' && !pat)) kind = 'string'
-  const d = { kind, auto, pat, match: node.strings }
+  const autoLabel = auto === 'pattern' ? `pattern /${pat.regex}/` : rest ? `${topFormat} | ${rest.decision.autoLabel}` : auto.replace(/^f:/, '')
+  const d = { kind, auto, autoLabel, pat, match: node.strings }
   if (kind.startsWith('f:')) d.match = node.formats[kind.slice(2)] ?? 0
   else if (kind === 'pattern') d.match = pat.n
   else if (kind === 'custom') {
@@ -177,20 +187,20 @@ export function decide(node, ov = {}) {
       d.error = e.message
       d.kind = 'string'
     }
-  } else if (kind === 'string' && mostly && (!ov.kind || ov.kind === 'auto')) {
-    d.note = `${Math.floor((topN / node.strings) * 100)}% ${topFormat}`
-  }
+  } else if (kind === 'string' && isAuto) d.rest = rest
+  // data values that reach the output, for the UI to highlight
+  d.leaks = d.kind === 'enum' ? [...node.values.keys()] : (d.rest?.decision.leaks ?? [])
   return d
 }
 
-function stringSchema(node, d) {
+function stringAlts(node, d) {
+  if (d.rest) return [{ type: 'string', format: d.rest.format }, ...stringAlts(d.rest.node, d.rest.decision)]
   const s = { type: 'string' }
   if (d.kind.startsWith('f:')) s.format = d.kind.slice(2)
   else if (d.kind === 'enum') s.enum = [...node.values.keys()].sort()
   else if (d.kind === 'pattern') s.pattern = d.pat.regex
   else if (d.kind === 'custom') s.pattern = d.regex
-  else if (d.note) s.description = d.note
-  return s
+  return [s]
 }
 
 function merge(into, from) {
@@ -236,7 +246,7 @@ export function build(root, overrides = {}) {
     const field = { path, node, present: parentCount ? node.count / parentCount : 1 }
     if (node.strings) {
       field.decision = decide(node, overrides[path])
-      alts.push(stringSchema(node, field.decision))
+      alts.push(...stringAlts(node, field.decision))
     }
     if (node.floats) alts.push({ type: 'number' })
     else if (node.ints) alts.push({ type: 'integer' })

@@ -125,7 +125,7 @@ addEventListener('unhandledrejection', (e) => showError(e.reason))
 </script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=7' // bump when infer.js changes: a cached old copy breaks the import
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=8' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -211,10 +211,13 @@ const splitOption = (f, distinct) => f.parent !== undefined && f.key !== undefin
 
 function typeOptions(f) {
   const { node, decision: d } = f
-  const sel = overrides[f.path]?.kind ?? 'auto'
+  const ov = overrides[f.path] ?? {}
+  const sel = ov.kind !== 'date' ? (ov.kind ?? 'auto') : d.fits.some((x) => x.fmt === ov.fmt) ? 'date:' + ov.fmt : 'date:custom'
   const label = (k) => k.startsWith('f:') ? k.slice(2) : k === 'pattern' ? `pattern /${d.pat.regex}/` : k
   const opts = [['auto', `Auto: ${d.autoLabel}`], ['string', 'string']]
   for (const fmt in FORMATS) opts.push(['f:' + fmt, `${fmt} (${pct(node.formats[fmt] ?? 0, node.strings)})`])
+  for (const x of d.fits) opts.push(['date:' + x.fmt, `date ${x.fmt} (${pct(x.n, node.strings)})`])
+  opts.push(['date:custom', 'custom date format…'])
   if (d.pat) opts.push(['pattern', `${label('pattern')} (${pct(d.pat.n, node.strings)})`])
   if (!node.overflow && node.values.size <= 100) opts.push(['enum', `enum (${node.values.size} values, shown in output)`])
   opts.push(['custom', 'custom regex…'])
@@ -223,6 +226,10 @@ function typeOptions(f) {
 }
 
 const num = (x) => String(Number.isInteger(x) ? x : +x.toPrecision(4))
+const DATE_HELP = 'Tokens: YYYY YY MM M DD D HH H mm ss SSS; anything else is matched as written.'
+// ms since epoch -> "2023-12-08 02:01" (UTC), seconds only when present
+const day = (ms) => (ms === ms && Math.abs(ms) < 8.64e15 ? new Date(ms).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$/, '') : 'not a valid date')
+const dates = (lo, hi) => `<div class="muted">dates ${esc(day(lo))} … ${esc(day(hi))}</div>`
 
 // Box plot and summary of a numeric field; on screen only.
 function numHtml(f) {
@@ -235,18 +242,25 @@ function numHtml(f) {
   const outliers = (s.low?.n ?? 0) + (s.high?.n ?? 0)
   const five = [['min', s.whiskerLo], ['Q1', s.q1], ['median', s.median], ['Q3', s.q3], ['max', s.whiskerHi]]
   const outRow = (name, o) => o ? `<tr><th scope="row">${name}</th>${[o.n, pct(o.n, node.nums.length), num(o.min), num(o.median), num(o.max), num(o.mean)].map((v) => `<td>${v}</td>`).join('')}</tr>` : ''
-  const isEnum = overrides[f.path]?.num === 'enum'
   const type = node.floats ? 'number' : 'integer'
+  const sel = overrides[f.path]?.num ?? 'auto'
+  const opts = [
+    ['auto', `Auto: ${f.num.auto === 'enum' ? `constant ${num(s.min)}` : type}`], ['plain', type],
+    s.values && ['enum', `enum (${s.distinct} value${s.distinct > 1 ? 's' : ''}, shown in output)`],
+    ['unix-s', 'unix time in seconds'], ['unix-ms', 'unix time in milliseconds'], ['date', 'date format…'],
+  ].filter(Boolean)
   const text = [
     `avg ${num(s.mean)}`, `std dev ${num(s.sd)}`, `${s.distinct} distinct`,
     s.zeros && `${pct(s.zeros, node.nums.length)} zeros`,
     !outliers && 'no outliers',
   ].filter(Boolean).join(' · ')
   return `<div class="row"><select data-num aria-label="Type of ${esc(f.path)}">
-      <option value="auto">Auto: ${type}</option>
-      ${s.values ? `<option value="enum"${isEnum ? ' selected' : ''}>enum (${s.distinct} values, shown in output)</option>` : ''}
+      ${opts.map(([v, t]) => `<option value="${v}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`).join('')}
       ${splitOption(f, s.distinct)}
-    </select></div>
+    </select>
+    ${sel === 'date' ? `<input type="text" data-set="numFmt" placeholder="YYYYMMDD" aria-label="Date format" title="${DATE_HELP}" value="${esc(overrides[f.path].numFmt ?? 'YYYYMMDD')}">` : ''}</div>
+  ${sel === 'date' ? `<div class="muted">${DATE_HELP}</div>` : ''}
+  ${f.num.range ? dates(...f.num.range) : ''}
   <svg class="box" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Box plot">
     ${line(x(s.whiskerLo), 5, x(s.whiskerHi), 5)}${line(x(s.whiskerLo), 3, x(s.whiskerLo), 7)}${line(x(s.whiskerHi), 3, x(s.whiskerHi), 7)}
     <rect x="${x(s.q1)}" y="1.5" width="${(x(s.q3) - x(s.q1)).toFixed(2)}" height="7" vector-effect="non-scaling-stroke"/>
@@ -301,12 +315,15 @@ function fieldHtml(f) {
     <div class="bar" role="img" aria-label="${esc(stats)}">${seg('ok', node.count - node.nulls - bad)}${seg('bad', bad)}${seg('nul', node.nulls)}</div>
     ${d ? `<div class="row">
       <select aria-label="Type of ${esc(path)}">${typeOptions(f)}</select>
-      ${ov?.kind === 'custom' ? `<input type="text" placeholder="^regex$" aria-label="Custom regex" value="${esc(ov.regex ?? '')}">` : ''}
+      ${ov?.kind === 'custom' ? `<input type="text" data-set="regex" placeholder="^regex$" aria-label="Custom regex" value="${esc(ov.regex ?? '')}">` : ''}
+      ${ov?.kind === 'date' ? `<input type="text" data-set="fmt" placeholder="DD-MM-YYYY HH:mm" aria-label="Date format" title="${DATE_HELP}" value="${esc(d.date.fmt)}">` : ''}
       ${types.length > 1 ? `<span class="muted">also ${esc(types.slice(1).join(', '))}</span>` : ''}
     </div>` : ''}
     ${d?.error ? `<div style="color:var(--bad)">${esc(d.error)}</div>` : ''}
     <div class="muted">${esc(stats)}</div>
+    ${ov?.kind === 'date' ? `<div class="muted">${DATE_HELP}</div>` : ''}
     ${strHtml(node)}
+    ${d?.date?.n ? dates(d.date.min, d.date.max) : ''}
     ${numHtml(f)}
     ${d ? `<details${open.has(path) ? ' open' : ''}><summary>Values and shapes (on screen only, never in the output)</summary>
       <div class="cols"><table><caption>Top values</caption>${top(node.values, 10, (n) => n)}</table>
@@ -342,11 +359,16 @@ $('fields').addEventListener('change', (e) => {
   const { path, parent, key } = e.target.closest('li').dataset
   const kind = e.target.value
   if (e.target.matches('select') && kind === 'split') setSplit(parent, key)
-  else if (e.target.matches('select[data-num]')) setOverride(path, { num: kind === 'enum' ? 'enum' : undefined })
+  else if (e.target.matches('select[data-num]')) setOverride(path, { num: kind === 'auto' ? undefined : kind, numFmt: kind === 'date' ? (overrides[path]?.numFmt ?? 'YYYYMMDD') : undefined })
   else if (e.target.matches('select')) {
-    setOverride(path, { kind: kind === 'auto' ? undefined : kind, regex: kind === 'custom' ? (overrides[path]?.regex ?? '') : undefined })
-    if (kind === 'custom') document.querySelector(`li[data-path="${CSS.escape(path)}"] input`)?.focus()
-  } else if (e.target.matches('input')) setOverride(path, { kind: 'custom', regex: e.target.value })
+    const old = overrides[path] ?? {}
+    if (kind.startsWith('date:')) {
+      // "custom" starts from the best-fitting known format, to be edited
+      const fmt = kind === 'date:custom' ? (old.fmt ?? e.target.querySelector('option[value^="date:"]').value.slice(5).replace(/^custom$/, 'DD-MM-YYYY HH:mm')) : kind.slice(5)
+      setOverride(path, { kind: 'date', fmt, regex: undefined })
+    } else setOverride(path, { kind: kind === 'auto' ? undefined : kind, regex: kind === 'custom' ? (old.regex ?? '') : undefined, fmt: undefined })
+    if (kind === 'custom' || kind === 'date:custom') document.querySelector(`li[data-path="${CSS.escape(path)}"] input`)?.focus()
+  } else if (e.target.matches('input[data-set]')) setOverride(path, { [e.target.dataset.set]: e.target.value })
 })
 $('fields').addEventListener('click', (e) => {
   if (e.target.matches('[data-unsplit]')) setSplit(e.target.closest('li').dataset.parent, null)

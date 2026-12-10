@@ -162,14 +162,74 @@ export function inferPattern(node) {
   return best
 }
 
+const DATE_TOKENS = { YYYY: '\\d{4}', YY: '\\d{2}', MM: '\\d{2}', DD: '\\d{2}', HH: '\\d{2}', mm: '\\d{2}', ss: '\\d{2}', SSS: '\\d{3}', M: '\\d{1,2}', D: '\\d{1,2}', H: '\\d{1,2}' }
+// tried in this order, so day-first wins when a file cannot tell DD-MM from MM-DD
+const DATE_FORMATS = ['DD-MM-YYYY', 'MM-DD-YYYY', 'DD.MM.YYYY', 'D.M.YYYY', 'DD/MM/YYYY', 'MM/DD/YYYY', 'M/D/YYYY', 'YYYY/MM/DD', 'YYYY-MM-DD', 'YYYYMMDD']
+  .flatMap((d) => ['', ' HH:mm', ' HH:mm:ss', ' H:mm', ' H:mm:ss', 'THH:mm', 'THH:mm:ss', 'THH:mm:ss.SSS'].map((t) => d + t))
+  .filter((f) => f !== 'YYYY-MM-DD') // that one is the standard "date" format
+
+const dateFormats = new Map()
+/** "DD-MM-YYYY HH:mm" -> { pattern, parse(string) -> ms since epoch (UTC) or NaN }. No built-in API parses by format. */
+export function dateFormat(fmt) {
+  if (dateFormats.has(fmt)) return dateFormats.get(fmt)
+  const fieldsOf = []
+  const pattern = '^' + fmt.replace(/YYYY|YY|MM|DD|HH|mm|ss|SSS|M|D|H|[^]/g, (t) => {
+    if (!DATE_TOKENS[t]) return t.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+    fieldsOf.push(t[0])
+    return `(${DATE_TOKENS[t]})`
+  }) + '$'
+  const re = new RegExp(pattern)
+  const parse = (v) => {
+    const m = fieldsOf.length && re.exec(v)
+    if (!m) return NaN
+    const f = { Y: 1970, M: 1, D: 1, H: 0, m: 0, s: 0, S: 0 }
+    fieldsOf.forEach((c, i) => (f[c] = +m[i + 1] + (c === 'Y' && m[i + 1].length === 2 ? 2000 : 0)))
+    const ms = Date.UTC(f.Y, f.M - 1, f.D, f.H, f.m, f.s, f.S)
+    const d = new Date(ms)
+    // Date.UTC rolls 31-02 over into March; reject that and out-of-range times
+    return d.getUTCMonth() === f.M - 1 && d.getUTCDate() === f.D && f.H < 24 && f.m < 60 && f.s < 60 ? ms : NaN
+  }
+  dateFormats.set(fmt, { pattern, parse })
+  return dateFormats.get(fmt)
+}
+
+/** How many strings of the field are valid dates in `fmt`, and their range. Sampled when values overflowed. */
+export function dateScan(node, fmt) {
+  node.scans ??= new Map()
+  if (node.scans.has(fmt)) return node.scans.get(fmt)
+  const { parse } = dateFormat(fmt)
+  let hit = 0, seen = 0, min = Infinity, max = -Infinity
+  for (const [v, n] of node.values) {
+    seen += n
+    const ms = parse(v)
+    if (ms === ms) { hit += n; min = Math.min(min, ms); max = Math.max(max, ms) }
+  }
+  const scan = { fmt, n: seen ? Math.round((hit / seen) * node.strings) : 0, min, max }
+  node.scans.set(fmt, scan)
+  return scan
+}
+
+/** Known date formats that fit the field, best first. */
+function dateFits(node) {
+  // shortcut: candidates come from the first 5 values, so a column starting with sentinels is missed; pick a format by hand then
+  const probe = [...node.values.keys()].slice(0, 5).filter((v) => v.length <= 30)
+  return (node.dateFits ??= DATE_FORMATS.filter((fmt) => probe.some((v) => !isNaN(dateFormat(fmt).parse(v))))
+    .map((fmt) => dateScan(node, fmt)).sort((a, b) => b.n - a.n)
+    // "H:mm" reads zero-padded hours the same as "HH:mm": keep the first of formats that read every value alike
+    .filter((f, i, all) => all.findIndex((g) => g.n === f.n && g.min === f.min && g.max === f.max) === i))
+}
+
 /** What a string field becomes. `ov` is the user's override: { kind, regex }. */
 export function decide(node, ov = {}) {
   const pat = inferPattern(node)
   const [topFormat, topN = 0] = Object.entries(node.formats).sort((a, b) => b[1] - a[1])[0] ?? []
   const full = topN === node.strings && topFormat
   const mostly = topN >= node.strings / 2 // a mostly-matching format says more than an overfit mask
+  const fits = full ? [] : dateFits(node)
   const auto = full
     ? 'f:' + full
+    : fits[0]?.n === node.strings
+      ? 'date'
     : !node.overflow && node.values.size <= ENUM_MAX && node.strings >= 2 * node.values.size
       ? 'enum'
       : pat && !mostly && node.strings >= MIN_PATTERN_SAMPLES && pat.n >= PATTERN_COVERAGE * node.strings
@@ -186,8 +246,12 @@ export function decide(node, ov = {}) {
   const isAuto = !ov.kind || ov.kind === 'auto'
   let kind = isAuto ? auto : ov.kind
   if ((kind === 'enum' && node.overflow) || (kind === 'pattern' && !pat)) kind = 'string'
-  const autoLabel = auto === 'pattern' ? `pattern /${pat.regex}/` : rest ? `${topFormat} | ${rest.decision.autoLabel}` : auto.replace(/^f:/, '')
-  const d = { kind, auto, autoLabel, pat, match: node.strings }
+  const autoLabel = auto === 'date' ? `date ${fits[0].fmt}` : auto === 'pattern' ? `pattern /${pat.regex}/` : rest ? `${topFormat} | ${rest.decision.autoLabel}` : auto.replace(/^f:/, '')
+  const d = { kind, auto, autoLabel, pat, fits, match: node.strings }
+  if (kind === 'date') {
+    d.date = dateScan(node, (isAuto ? undefined : ov.fmt) ?? fits[0]?.fmt ?? 'DD-MM-YYYY')
+    d.match = d.date.n
+  }
   if (kind.startsWith('f:')) d.match = node.formats[kind.slice(2)] ?? 0
   else if (kind === 'pattern') d.match = pat.n
   else if (kind === 'custom') {
@@ -214,6 +278,7 @@ function stringAlts(node, d) {
   else if (d.kind === 'enum') s.enum = [...node.values.keys()].sort()
   else if (d.kind === 'pattern') s.pattern = d.pat.regex
   else if (d.kind === 'custom') s.pattern = d.regex
+  else if (d.kind === 'date') Object.assign(s, { pattern: dateFormat(d.date.fmt).pattern, description: `date as ${d.date.fmt}` })
   return [s]
 }
 
@@ -269,10 +334,23 @@ export function build(root, overrides = {}) {
     }
     if (node.nums.length) {
       const t = { type: node.floats ? 'number' : 'integer' }
-      const values = overrides[path]?.num === 'enum' && numStats(node).values
-      if (values) {
-        t.enum = [...values]
+      const st = numStats(node), ov = overrides[path] ?? {}
+      // a number that never changes is a constant
+      const auto = st.distinct === 1 && node.nums.length > 1 ? 'enum' : 'plain'
+      const kind = ov.num ?? auto
+      field.num = { kind, auto }
+      if (kind === 'enum' && st.values) {
+        t.enum = [...st.values]
         field.numEnum = true
+      } else if (kind === 'unix-s' || kind === 'unix-ms') {
+        t.description = `unix time in ${kind === 'unix-s' ? 'seconds' : 'milliseconds'}`
+        const k = kind === 'unix-s' ? 1000 : 1
+        field.num.range = [st.min * k, st.max * k]
+      } else if (kind === 'date') {
+        const fmt = ov.numFmt || 'YYYYMMDD'
+        t.description = `date as ${fmt}`
+        // shortcut: range from the smallest and largest number, right for year-first formats only
+        field.num.range = [st.min, st.max].map((n) => dateFormat(fmt).parse(String(n)))
       }
       alts.push(t)
     }
@@ -293,7 +371,7 @@ export function build(root, overrides = {}) {
     }
     if (node.variants) {
       // shortcut: a split object is never map-collapsed or merged; its path cannot sit inside a collapsed map
-      const variants = [...node.variants].sort((a, b) => b[1].objects - a[1].objects)
+      const variants = [...node.variants].sort(([a], [b]) => (a === null) - (b === null) || (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true })))
       const live = (p) => p && p.nulls < p.count
       const kind = (p) => [p.strings && decide(p).kind.replace(/^(?!f:).*/, 'string'), p.nums.length && 'number', p.bools && 'boolean', p.objects && 'object', p.arrays && 'array'].filter(Boolean).join()
       const keys = [...new Set(variants.flatMap(([, o]) => [...o.props.keys()]))].filter((k) => k !== node.splitKey)
@@ -351,9 +429,9 @@ export function toTS(s, ind = '') {
   if (t === 'string')
     out = s.enum
       ? s.enum.filter((v) => v !== null).map((v) => JSON.stringify(v)).join(' | ')
-      : 'string' + note(s.format ?? (s.pattern ? `/${s.pattern}/` : s.description))
+      : 'string' + note(s.format ?? s.description ?? (s.pattern && `/${s.pattern}/`))
   else if (s.enum) out = s.enum.filter((v) => v !== null).join(' | ') // numeric enum
-  else if (t === 'integer') out = 'number /* integer */'
+  else if (t === 'integer' || (t === 'number' && s.description)) out = 'number' + note(s.description ?? 'integer')
   else if (t === 'number' || t === 'boolean') out = t
   else if (t === 'array') {
     const item = s.items ? toTS(s.items, ind) : 'unknown'

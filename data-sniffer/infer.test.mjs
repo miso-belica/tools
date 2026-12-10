@@ -1,6 +1,6 @@
 // Run: node data-sniffer/infer.test.mjs
 import assert from 'node:assert/strict'
-import { add, build, coerce, newNode, numStats, strStats, toTS } from './infer.js'
+import { dateFormat, add, build, coerce, newNode, numStats, strStats, toTS } from './infer.js'
 
 const users = Array.from({ length: 60 }, (_, i) => ({
   id: `${String(i).padStart(8, '0')}-1111-4222-8333-444455556666`,
@@ -101,5 +101,28 @@ assert.ok(!plain.fields.some((f) => f.path === '[].never'))
 const numEnum = build(add(newNode(), rows), { '[].type': { num: 'enum' } })
 assert.deepEqual(numEnum.schema.items.properties.type, { type: 'integer', enum: [0, 1] })
 assert.match(toTS(numEnum.schema), /type: 0 \| 1/)
+
+// dates: named formats for strings, unix time and formats for numbers; constants; variants in ascending order
+assert.equal(dateFormat('DD-MM-YYYY HH:mm').parse('08-12-2023 02:01'), Date.UTC(2023, 11, 8, 2, 1))
+assert.deepEqual(['31-02-2023 10:00', '08-13-2023 02:01', '08-12-2023 25:01', 'x'].map(dateFormat('DD-MM-YYYY HH:mm').parse), [NaN, NaN, NaN, NaN])
+const stamps = Array.from({ length: 40 }, (_, i) => ({
+  at: `${String((i % 28) + 1).padStart(2, '0')}-12-2023 02:${String(i).padStart(2, '0')}`, // day goes past 12, so only day-first fits
+  unix: 1700000000 + i * 86400, ymd: 20231201 + (i % 28), flag: i % 3 ? 1 : null, kind: ['b', 'a', 'c'][i % 3], n: [10, 2, 1][i % 3],
+}))
+const sNode = add(newNode(), stamps)
+const dated = build(sNode, { '[].unix': { num: 'unix-s' }, '[].ymd': { num: 'date', numFmt: 'YYYYMMDD' } })
+const dp = dated.schema.items.properties
+assert.deepEqual(dp.at, { type: 'string', pattern: '^(\\d{2})\\-(\\d{2})\\-(\\d{4}) (\\d{2}):(\\d{2})$', description: 'date as DD-MM-YYYY HH:mm' })
+const at = dated.fields.find((f) => f.path === '[].at').decision
+assert.deepEqual([at.autoLabel, at.match, at.date.min, at.date.max, at.fits.map((f) => f.fmt)],
+  ['date DD-MM-YYYY HH:mm', 40, Date.UTC(2023, 11, 1, 2, 0), Date.UTC(2023, 11, 28, 2, 27), ['DD-MM-YYYY HH:mm', 'MM-DD-YYYY HH:mm']])
+assert.deepEqual(dp.unix, { type: 'integer', description: 'unix time in seconds' })
+assert.deepEqual(dated.fields.find((f) => f.path === '[].unix').num.range, [1700000000000, (1700000000 + 39 * 86400) * 1000])
+assert.deepEqual(dated.fields.find((f) => f.path === '[].ymd').num.range, [Date.UTC(2023, 11, 1), Date.UTC(2023, 11, 28)])
+assert.deepEqual(dp.flag, { type: ['integer', 'null'], enum: [1, null] }) // one distinct number -> constant
+assert.deepEqual(build(sNode, { '[].flag': { num: 'plain' } }).schema.items.properties.flag, { type: ['integer', 'null'] })
+assert.match(toTS(dated.schema), /at: string \/\* date as DD-MM-YYYY HH:mm \*\/\n\s+unix: number \/\* unix time in seconds \*\/\n\s+ymd: number \/\* date as YYYYMMDD \*\/\n\s+flag: 1 \| null/)
+const order = (key) => build(add(newNode(), stamps, { '[]': key })).fields.filter((f) => f.variant).map((f) => f.value)
+assert.deepEqual([order('kind'), order('n'), order('flag')], [['a', 'b', 'c'], [1, 2, 10], [1, null]])
 
 console.log('ok')

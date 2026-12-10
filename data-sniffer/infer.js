@@ -44,14 +44,17 @@ export function fromXml(el) {
 export const newNode = () => ({
   count: 0, nulls: 0, strings: 0, ints: 0, floats: 0, bools: 0, objects: 0, arrays: 0,
   values: new Map(), overflow: false, formats: {}, masks: new Map(), coarse: new Map(),
-  props: new Map(), items: null,
+  props: new Map(), items: null, nums: [],
 })
 
 export function add(node, v) {
   node.count++
   if (v === null || v === undefined) node.nulls++
   else if (typeof v === 'string') addString(node, v)
-  else if (typeof v === 'number') Number.isInteger(v) ? node.ints++ : node.floats++
+  else if (typeof v === 'number') {
+    Number.isInteger(v) ? node.ints++ : node.floats++
+    node.nums.push(v) // shortcut: every number is kept for exact quartiles (8 bytes each), sample if files get huge
+  }
   else if (typeof v === 'boolean') node.bools++
   else if (Array.isArray(v)) {
     node.arrays++
@@ -206,6 +209,7 @@ function stringAlts(node, d) {
 function merge(into, from) {
   for (const k of ['count', 'nulls', 'strings', 'ints', 'floats', 'bools', 'objects', 'arrays']) into[k] += from[k]
   into.overflow ||= from.overflow
+  for (const x of from.nums) into.nums.push(x)
   for (const [v, n] of from.values) bumpValue(into, v, n)
   for (const f in from.formats) into.formats[f] = (into.formats[f] ?? 0) + from.formats[f]
   for (const which of ['masks', 'coarse'])
@@ -307,4 +311,31 @@ export function toTS(s, ind = '') {
     out = `Record<string${note(names?.format ?? names?.pattern)}, ${toTS(s.additionalProperties, ind)}>`
   } else return types.length ? 'null' : 'unknown'
   return types.includes('null') ? out + ' | null' : out
+}
+
+/** Summary of a numeric field for the UI (never part of the schema). Outliers use Tukey's 1.5 x IQR fences. */
+export function numStats(node) {
+  if (node.stats || !node.nums.length) return node.stats
+  const a = Float64Array.from(node.nums).sort()
+  const last = a.length - 1
+  const q = (p) => {
+    const i = last * p, lo = Math.floor(i)
+    return a[lo] + (a[Math.min(lo + 1, last)] - a[lo]) * (i - lo)
+  }
+  const [q1, median, q3] = [q(0.25), q(0.5), q(0.75)]
+  const [loFence, hiFence] = [q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)]
+  let sum = 0, lo = 0, hi = last
+  for (const x of a) sum += x
+  const mean = sum / a.length
+  let sq = 0
+  for (const x of a) sq += (x - mean) ** 2
+  while (a[lo] < loFence) lo++
+  while (a[hi] > hiFence) hi--
+  // distinct outlier positions to draw, capped per side
+  const dots = [...new Set([...a.subarray(0, lo).subarray(0, 100), ...a.subarray(hi + 1).subarray(-100)])]
+  return (node.stats = {
+    min: a[0], q1, median, q3, max: a[last], mean, sd: Math.sqrt(sq / a.length),
+    whiskerLo: a[lo], whiskerHi: a[hi], outliersLow: lo, outliersHigh: last - hi, dots,
+    distinct: new Set(a).size, zeros: a.filter((x) => x === 0).length,
+  })
 }

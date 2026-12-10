@@ -56,6 +56,11 @@
   .cols { display: flex; flex-wrap: wrap; gap: 0 2rem; }
   pre { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .8rem; margin: 0;
     overflow: auto; font-size: .8rem; tab-size: 2; }
+  details caption { text-align: left; color: var(--muted); }
+  .box { display: block; width: 100%; height: 1.4rem; margin: .4rem 0 .1rem; overflow: visible; }
+  .box line, .box rect { stroke: var(--text); stroke-width: 1.5; fill: var(--line); }
+  .box .med { stroke: var(--accent); stroke-width: 3; }
+  .box .out { stroke: var(--bad); stroke-width: 2; }
   mark { background: var(--leak); color: inherit; border-radius: 3px; }
 </style>
 </head>
@@ -100,7 +105,7 @@
 
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, toTS } from './infer.js'
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, toTS } from './infer.js'
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -175,6 +180,30 @@ function typeOptions(f) {
   return opts.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`).join('')
 }
 
+const num = (x) => String(Number.isInteger(x) ? x : +x.toPrecision(4))
+
+// Box plot and summary of a numeric field; on screen only.
+function numHtml(node) {
+  const s = numStats(node)
+  if (!s) return ''
+  const x = (v) => (s.max > s.min ? ((v - s.min) / (s.max - s.min)) * 100 : 50).toFixed(2)
+  const line = (x1, y1, x2, y2, extra = '') => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" vector-effect="non-scaling-stroke" ${extra}/>`
+  const outliers = s.outliersLow + s.outliersHigh
+  const text = [
+    `min ${num(s.min)}`, `Q1 ${num(s.q1)}`, `median ${num(s.median)}`, `Q3 ${num(s.q3)}`, `max ${num(s.max)}`,
+    `mean ${num(s.mean)}`, `std dev ${num(s.sd)}`, `${s.distinct} distinct`,
+    s.zeros && `${pct(s.zeros, node.nums.length)} zeros`,
+    outliers ? `${outliers} outliers (${pct(outliers, node.nums.length)}: ${s.outliersLow} low, ${s.outliersHigh} high)` : 'no outliers',
+  ].filter(Boolean).join(' · ')
+  return `<svg class="box" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Box plot: ${esc(text)}">
+    ${line(x(s.whiskerLo), 5, x(s.whiskerHi), 5)}${line(x(s.whiskerLo), 3, x(s.whiskerLo), 7)}${line(x(s.whiskerHi), 3, x(s.whiskerHi), 7)}
+    <rect x="${x(s.q1)}" y="1.5" width="${(x(s.q3) - x(s.q1)).toFixed(2)}" height="7" vector-effect="non-scaling-stroke"/>
+    ${line(x(s.median), 1.5, x(s.median), 8.5, 'class="med"')}
+    ${s.dots.map((v) => line(x(v), 4, x(v), 6, 'class="out"')).join('')}
+  </svg>
+  <div class="muted">${esc(text)}</div>`
+}
+
 function fieldHtml(f) {
   const { node, decision: d, path } = f
   const types = [node.strings && 'string', node.floats ? 'number' : node.ints && 'integer', node.bools && 'boolean'].filter(Boolean)
@@ -185,11 +214,12 @@ function fieldHtml(f) {
     f.present < 1 && `present in ${pct(f.present, 1)}`,
     node.nulls && `${pct(node.nulls, node.count)} null`,
     d && `${node.overflow ? '>' : ''}${node.values.size} distinct`,
+    d && !node.overflow && node.strings > 1 && (node.values.size === node.strings ? 'all unique' : node.values.size === 1 && 'constant'),
     bad && `${pct(bad, node.count)} mismatch`,
     !d && (types.join(' | ') || 'null'),
   ].filter(Boolean).join(' · ')
   const top = (map, n, count) => [...map].sort((a, b) => count(b[1]) - count(a[1])).slice(0, n)
-    .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td></tr>`).join('')
+    .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td><td>${pct(count(v), node.strings)}</td></tr>`).join('')
   const ov = overrides[path]
   return `<li data-path="${esc(path)}" class="${d?.leaks.length ? 'leak' : ''}">
     <div class="path">${esc(path || '(root)')}</div>
@@ -201,8 +231,11 @@ function fieldHtml(f) {
     </div>` : ''}
     ${d?.error ? `<div style="color:var(--bad)">${esc(d.error)}</div>` : ''}
     <div class="muted">${esc(stats)}</div>
-    ${d ? `<details${open.has(path) ? ' open' : ''}><summary>Values and masks (on screen only, never in the output)</summary>
-      <div class="cols"><table>${top(node.values, 10, (n) => n)}</table><table>${top(node.masks, 6, (m) => m.n)}</table></div>
+    ${numHtml(node)}
+    ${d ? `<details${open.has(path) ? ' open' : ''}><summary>Values and shapes (on screen only, never in the output)</summary>
+      <div class="cols"><table><caption>Top values</caption>${top(node.values, 10, (n) => n)}</table>
+        <table><caption>Top shapes</caption>${top(node.masks, 6, (m) => m.n)}</table></div>
+      <div class="muted">Shape: A = uppercase letters, a = lowercase letters, 9 = digits, everything else as is; repeats are collapsed, so <code>AaAa Aa 9</code> fits "FreeStyle Libre 3". The inferred regex is built from the top shapes.</div>
       ${node.overflow ? '<div class="muted">Value stats are based on the first 50,000 distinct values.</div>' : ''}
     </details>` : ''}
   </li>`

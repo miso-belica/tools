@@ -47,7 +47,8 @@ export const newNode = () => ({
   props: new Map(), items: null, nums: [],
 })
 
-export function add(node, v) {
+/** `splits` maps an object's path to the field that discriminates its variants; each variant gets its own stats. */
+export function add(node, v, splits, path = '') {
   node.count++
   if (v === null || v === undefined) node.nulls++
   else if (typeof v === 'string') addString(node, v)
@@ -59,13 +60,23 @@ export function add(node, v) {
   else if (Array.isArray(v)) {
     node.arrays++
     node.items ??= newNode()
-    for (const x of v) add(node.items, x)
+    for (const x of v) add(node.items, x, splits, path + '[]')
   } else {
     node.objects++
+    let target = node
+    const key = splits?.[path]
+    if (key !== undefined) {
+      const val = typeof v[key] === 'object' ? null : (v[key] ?? null) // objects without the field form one variant
+      node.splitKey = key
+      node.variants ??= new Map()
+      if (!node.variants.has(val)) node.variants.set(val, { objects: 0, props: new Map() })
+      target = node.variants.get(val)
+      target.objects++
+    }
     for (const k in v) {
-      let p = node.props.get(k)
-      if (!p) node.props.set(k, (p = newNode()))
-      add(p, v[k])
+      let p = target.props.get(k)
+      if (!p) target.props.set(k, (p = newNode()))
+      add(p, v[k], splits, path ? `${path}.${k}` : k)
     }
   }
   return node
@@ -242,36 +253,55 @@ function mapKeys(node) {
 /** -> { schema, fields }: JSON Schema plus one entry per scalar field for the UI. */
 export function build(root, overrides = {}) {
   const fields = []
-  const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', ...walk(root, '', root.count) }
+  const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', ...walk(root, '', { count: root.count, raw: '' }) }
   return { schema, fields }
 
-  function walk(node, path, parentCount) {
+  // `path` is what the UI shows and overrides are keyed by; `raw` is the path `add` saw (no variant tags), which splits are keyed by
+  function walk(node, path, { count, raw, parent, key } = {}) {
     const alts = []
-    const field = { path, node, present: parentCount ? node.count / parentCount : 1 }
+    const field = { path, node, parent, key, present: count ? node.count / count : 1 }
     if (node.strings) {
       field.decision = decide(node, overrides[path])
       alts.push(...stringAlts(node, field.decision))
     }
-    if (node.floats) alts.push({ type: 'number' })
-    else if (node.ints) alts.push({ type: 'integer' })
+    if (node.nums.length) {
+      const t = { type: node.floats ? 'number' : 'integer' }
+      const values = overrides[path]?.num === 'enum' && numStats(node).values
+      if (values) {
+        t.enum = [...values]
+        field.numEnum = true
+      }
+      alts.push(t)
+    }
     if (node.bools) alts.push({ type: 'boolean' })
     if (alts.length || (node.nulls && !node.objects && !node.arrays)) fields.push(field)
-    if (node.objects) {
+    const object = (o, base, tag) => {
+      const properties = {}, required = []
+      for (const [k, p] of o.props) {
+        const childRaw = raw === undefined ? undefined : raw ? `${raw}.${k}` : k
+        properties[k] = tag && k === node.splitKey
+          ? { const: tag.value }
+          : walk(p, base ? `${base}.${k}` : k, { count: o.objects, raw: childRaw, parent: raw, key: k })
+        if (p.count === o.objects) required.push(k)
+      }
+      return { type: 'object', properties, required, additionalProperties: false }
+    }
+    if (node.variants) {
+      // shortcut: a split object is never map-collapsed or merged; its path cannot sit inside a collapsed map
+      for (const [value, o] of [...node.variants].sort((a, b) => b[1].objects - a[1].objects)) {
+        const tag = { variant: true, path: `${path}<${node.splitKey}=${JSON.stringify(value)}>`, parent: raw, key: node.splitKey, value, count: o.objects, total: node.objects }
+        fields.push(tag)
+        alts.push(object(o, tag.path, tag))
+      }
+    } else if (node.objects) {
       const map = mapKeys(node)
       if (map) {
         const value = [...node.props.values()].reduce(merge, newNode())
         const names = map.format === 'integer' ? { pattern: '^\\d+$' } : map.format && { format: map.format }
         alts.push({ type: 'object', ...(names && { propertyNames: names }), additionalProperties: walk(value, path + '{}') })
-      } else {
-        const properties = {}, required = []
-        for (const [k, p] of node.props) {
-          properties[k] = walk(p, path ? `${path}.${k}` : k, node.objects)
-          if (p.count === node.objects) required.push(k)
-        }
-        alts.push({ type: 'object', properties, required, additionalProperties: false })
-      }
+      } else alts.push(object(node, path))
     }
-    if (node.arrays) alts.push({ type: 'array', ...(node.items && { items: walk(node.items, path + '[]') }) })
+    if (node.arrays) alts.push({ type: 'array', ...(node.items && { items: walk(node.items, path + '[]', { raw: raw === undefined ? undefined : raw + '[]' }) }) })
     if (!alts.length) return node.nulls ? { type: 'null' } : {}
     if (alts.length > 1) return { anyOf: node.nulls ? [...alts, { type: 'null' }] : alts }
     const s = alts[0]
@@ -286,6 +316,7 @@ export function build(root, overrides = {}) {
 /** JSON Schema (the subset `build` emits) -> TypeScript type expression. */
 export function toTS(s, ind = '') {
   if (s.anyOf) return s.anyOf.map((x) => toTS(x, ind)).join(' | ')
+  if ('const' in s) return JSON.stringify(s.const)
   const types = [].concat(s.type ?? [])
   const t = types.find((x) => x !== 'null')
   const note = (x) => (x ? ` /* ${x.replaceAll('*/', '*\\/')} */` : '')
@@ -294,6 +325,7 @@ export function toTS(s, ind = '') {
     out = s.enum
       ? s.enum.filter((v) => v !== null).map((v) => JSON.stringify(v)).join(' | ')
       : 'string' + note(s.format ?? (s.pattern ? `/${s.pattern}/` : s.description))
+  else if (s.enum) out = s.enum.filter((v) => v !== null).join(' | ') // numeric enum
   else if (t === 'integer') out = 'number /* integer */'
   else if (t === 'number' || t === 'boolean') out = t
   else if (t === 'array') {
@@ -331,12 +363,14 @@ export function numStats(node) {
   for (const x of a) sq += (x - mean) ** 2
   while (a[lo] < loFence) lo++
   while (a[hi] > hiFence) hi--
+  const distinct = new Set(a)
   // distinct outlier positions to draw, capped per side
   const dots = [...new Set([...a.subarray(0, lo).subarray(0, 100), ...a.subarray(hi + 1).subarray(-100)])]
   return (node.stats = {
     min: a[0], q1, median, q3, max: a[last], mean, sd: Math.sqrt(sq / a.length),
     whiskerLo: a[lo], whiskerHi: a[hi], outliersLow: lo, outliersHigh: last - hi, dots,
-    distinct: new Set(a).size, zeros: a.filter((x) => x === 0).length,
+    distinct: distinct.size, zeros: a.filter((x) => x === 0).length,
+    values: distinct.size <= 100 ? [...distinct] : null, // sorted; offered as an enum
   })
 }
 

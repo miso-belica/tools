@@ -71,4 +71,20 @@ assert.deepEqual([st.outliersLow, st.outliersHigh, st.whiskerHi, st.dots], [0, 1
 const ss = strStats(add(newNode(), ['Active', 'active', 'active ', 'x', '2025-09-04', '2024-01-02T10:00:00Z', '2026-03-01']).items)
 assert.deepEqual(ss, { minLen: 1, maxLen: 20, padded: 1, variants: 1, example: ['Active', 'active', 'active '], dateMin: '2024-01-02T10:00:00Z', dateMax: '2026-03-01' })
 
+// discriminated union: split rows by a field, each variant gets its own fields and stats
+const rows = Array.from({ length: 30 }, (_, i) => (i % 3 ? { type: 0, glucose: 5 + i } : { type: 1, note: `n${i}` }))
+const split = build(add(newNode(), rows, { '[]': 'type' }))
+assert.deepEqual(split.schema.items.anyOf.map((v) => [v.properties.type, Object.keys(v.properties), v.required]), [
+  [{ const: 0 }, ['type', 'glucose'], ['type', 'glucose']],
+  [{ const: 1 }, ['type', 'note'], ['type', 'note']],
+])
+assert.deepEqual(split.fields.map((f) => f.path), ['[]<type=0>', '[]<type=0>.glucose', '[]<type=1>', '[]<type=1>.note'])
+assert.deepEqual([split.fields[0].count, split.fields[0].total, split.fields[1].parent, split.fields[1].key], [20, 30, '[]', 'glucose'])
+assert.match(toTS(split.schema), /type: 0\n\s+glucose: number/)
+
+// numeric enum override
+const numEnum = build(add(newNode(), rows), { '[].type': { num: 'enum' } })
+assert.deepEqual(numEnum.schema.items.properties.type, { type: 'integer', enum: [0, 1] })
+assert.match(toTS(numEnum.schema), /type: 0 \| 1/)
+
 console.log('ok')

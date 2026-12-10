@@ -40,9 +40,10 @@
   @media (min-width: 1000px) {
     #work { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
     #outPane { position: sticky; top: .5rem; }
+    #jump { display: none; }
     #out { max-height: calc(100dvh - 8rem); }
   }
-  #fields { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; grid-template-columns: minmax(0, 1fr); }
+  #fields { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); align-items: start; }
   #fields li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
   #fields li.leak { border-color: var(--leak); box-shadow: inset 4px 0 var(--leak); }
   .path { font-family: ui-monospace, monospace; font-weight: 600; overflow-wrap: anywhere; }
@@ -57,6 +58,10 @@
   pre { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .8rem; margin: 0;
     overflow: auto; font-size: .8rem; tab-size: 2; }
   details caption { text-align: left; color: var(--muted); }
+  #fields li.variant { grid-column: 1 / -1; border-color: var(--accent); margin-top: .5rem; }
+  .five { display: grid; grid-template-columns: repeat(5, 1fr); margin: 0 0 .3rem; font-size: .8rem; text-align: center; }
+  .five div:first-child { text-align: left; } .five div:last-child { text-align: right; }
+  .five dt { color: var(--muted); } .five dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .box { display: block; width: 100%; height: 1.4rem; margin: .4rem 0 .1rem; overflow: visible; }
   .box line, .box rect { stroke: var(--text); stroke-width: 1.5; fill: var(--line); }
   .box .med { stroke: var(--accent); stroke-width: 3; }
@@ -85,6 +90,7 @@
   <section>
     <div class="row">
       <h2 style="margin:0">Fields</h2>
+      <a id="jump" href="#outPane">Output ↓</a>
       <span class="muted">bar: <span style="color:var(--good)">matches type</span> /
         <span style="color:var(--bad)">does not</span> / null</span>
       <button id="reset" style="margin-left:auto">Reset overrides</button>
@@ -114,14 +120,14 @@ addEventListener('unhandledrejection', (e) => showError(e.reason))
 </script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=4' // bump when infer.js changes: a cached old copy breaks the import
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=5' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const pct = (n, of) => (of ? Math.round((n / of) * 100) : 0) + '%'
 const key = (name) => 'data-sniffer:' + name
 
-let root, name, overrides = {}, outText = ''
+let data, root, name, overrides = {}, outText = ''
 const open = new Set() // paths whose detail panel is open, kept across re-renders
 
 function parse(text, fileName) {
@@ -154,7 +160,7 @@ async function load(text, fileName) {
   $('status').textContent = 'Analyzing…'
   await new Promise((r) => setTimeout(r)) // let the status paint before the main thread blocks
   try {
-    root = add(newNode(), parse(text, fileName))
+    data = parse(text, fileName) // shortcut: parsed data stays in memory so splits can re-analyze, drop it if memory gets tight
   } catch (e) {
     $('status').textContent = ''
     $('error').textContent = e.message // expected: bad input, no stack needed
@@ -163,19 +169,40 @@ async function load(text, fileName) {
   name = fileName
   try { overrides = JSON.parse(localStorage.getItem(key(name))) ?? {} } catch { overrides = {} }
   open.clear()
+  analyze()
   const n = Object.keys(overrides).length
   $('status').textContent = `${name} · ${(text.length / 1e6).toFixed(2)} M chars` + (n ? ` · ${n} saved override${n > 1 ? 's' : ''} restored` : '')
   $('work').hidden = false
   render()
 }
 
-function setOverride(path, ov) {
-  if (ov) overrides[path] = ov
+const analyze = () => (root = add(newNode(), data, overrides['#split']))
+
+// only field paths and choices are stored, never values from the file
+const save = () => localStorage.setItem(key(name), JSON.stringify(overrides))
+
+function setOverride(path, changes) {
+  const ov = Object.fromEntries(Object.entries({ ...overrides[path], ...changes }).filter(([, v]) => v !== undefined))
+  if (Object.keys(ov).length) overrides[path] = ov
   else delete overrides[path]
-  // only field paths and choices are stored, never values from the file
-  localStorage.setItem(key(name), JSON.stringify(overrides))
+  save()
   render()
 }
+
+// Discriminated union: objects at `parent` are split by the value of field `key` (null stops splitting).
+function setSplit(parent, key) {
+  const splits = { ...overrides['#split'] }
+  if (key === null) delete splits[parent]
+  else splits[parent] = key
+  if (Object.keys(splits).length) overrides['#split'] = splits
+  else delete overrides['#split']
+  save()
+  analyze()
+  render()
+}
+
+const splitOption = (f, distinct) => f.parent !== undefined && f.key !== undefined && distinct <= 20
+  ? `<option value="split">discriminator: split ${esc(f.parent || 'root')} by this field (${distinct} variants)</option>` : ''
 
 function typeOptions(f) {
   const { node, decision: d } = f
@@ -187,29 +214,39 @@ function typeOptions(f) {
   if (!node.overflow && node.values.size <= 100) opts.push(['enum', `enum (${node.values.size} values, shown in output)`])
   opts.push(['custom', 'custom regex…'])
   return opts.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`).join('')
+    + (node.overflow ? '' : splitOption(f, node.values.size))
 }
 
 const num = (x) => String(Number.isInteger(x) ? x : +x.toPrecision(4))
 
 // Box plot and summary of a numeric field; on screen only.
-function numHtml(node) {
+function numHtml(f) {
+  const { node } = f
   const s = numStats(node)
   if (!s) return ''
   const x = (v) => (s.max > s.min ? ((v - s.min) / (s.max - s.min)) * 100 : 50).toFixed(2)
   const line = (x1, y1, x2, y2, extra = '') => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" vector-effect="non-scaling-stroke" ${extra}/>`
   const outliers = s.outliersLow + s.outliersHigh
+  const five = [['min', s.min], ['Q1', s.q1], ['median', s.median], ['Q3', s.q3], ['max', s.max]]
+  const isEnum = overrides[f.path]?.num === 'enum'
+  const type = node.floats ? 'number' : 'integer'
   const text = [
-    `min ${num(s.min)}`, `Q1 ${num(s.q1)}`, `median ${num(s.median)}`, `Q3 ${num(s.q3)}`, `max ${num(s.max)}`,
-    `mean ${num(s.mean)}`, `std dev ${num(s.sd)}`, `${s.distinct} distinct`,
+    `avg ${num(s.mean)}`, `std dev ${num(s.sd)}`, `${s.distinct} distinct`,
     s.zeros && `${pct(s.zeros, node.nums.length)} zeros`,
     outliers ? `${outliers} outliers (${pct(outliers, node.nums.length)}: ${s.outliersLow} low, ${s.outliersHigh} high)` : 'no outliers',
   ].filter(Boolean).join(' · ')
-  return `<svg class="box" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Box plot: ${esc(text)}">
+  return `<div class="row"><select data-num aria-label="Type of ${esc(f.path)}">
+      <option value="auto">Auto: ${type}</option>
+      ${s.values ? `<option value="enum"${isEnum ? ' selected' : ''}>enum (${s.distinct} values, shown in output)</option>` : ''}
+      ${splitOption(f, s.distinct)}
+    </select></div>
+  <svg class="box" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Box plot">
     ${line(x(s.whiskerLo), 5, x(s.whiskerHi), 5)}${line(x(s.whiskerLo), 3, x(s.whiskerLo), 7)}${line(x(s.whiskerHi), 3, x(s.whiskerHi), 7)}
     <rect x="${x(s.q1)}" y="1.5" width="${(x(s.q3) - x(s.q1)).toFixed(2)}" height="7" vector-effect="non-scaling-stroke"/>
     ${line(x(s.median), 1.5, x(s.median), 8.5, 'class="med"')}
     ${s.dots.map((v) => line(x(v), 4, x(v), 6, 'class="out"')).join('')}
   </svg>
+  <dl class="five">${five.map(([k, v]) => `<div><dt>${k}</dt><dd>${num(v)}</dd></div>`).join('')}</dl>
   <div class="muted">${esc(text)}</div>`
 }
 
@@ -229,6 +266,11 @@ function strHtml(node) {
 }
 
 function fieldHtml(f) {
+  if (f.variant) return `<li class="variant" data-parent="${esc(f.parent)}">
+    <div class="path">${esc(f.key)} = ${esc(JSON.stringify(f.value))}</div>
+    <div class="row"><span class="muted">variant of ${esc(f.parent || 'root')} · ${f.count} rows (${pct(f.count, f.total)})</span>
+      <button data-unsplit>Stop splitting</button></div>
+  </li>`
   const { node, decision: d, path } = f
   const types = [node.strings && 'string', node.floats ? 'number' : node.ints && 'integer', node.bools && 'boolean'].filter(Boolean)
   const bad = d ? node.strings - d.match : 0
@@ -245,7 +287,7 @@ function fieldHtml(f) {
   const top = (map, n, count) => [...map].sort((a, b) => count(b[1]) - count(a[1])).slice(0, n)
     .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td><td>${pct(count(v), node.strings)}</td></tr>`).join('')
   const ov = overrides[path]
-  return `<li data-path="${esc(path)}" class="${d?.leaks.length ? 'leak' : ''}">
+  return `<li data-path="${esc(path)}" data-parent="${esc(f.parent ?? '')}" data-key="${esc(f.key ?? '')}" class="${d?.leaks.length || f.numEnum ? 'leak' : ''}">
     <div class="path">${esc(path || '(root)')}</div>
     <div class="bar" role="img" aria-label="${esc(stats)}">${seg('ok', node.count - node.nulls - bad)}${seg('bad', bad)}${seg('nul', node.nulls)}</div>
     ${d ? `<div class="row">
@@ -256,7 +298,7 @@ function fieldHtml(f) {
     ${d?.error ? `<div style="color:var(--bad)">${esc(d.error)}</div>` : ''}
     <div class="muted">${esc(stats)}</div>
     ${strHtml(node)}
-    ${numHtml(node)}
+    ${numHtml(f)}
     ${d ? `<details${open.has(path) ? ' open' : ''}><summary>Values and shapes (on screen only, never in the output)</summary>
       <div class="cols"><table><caption>Top values</caption>${top(node.values, 10, (n) => n)}</table>
         <table><caption>Top shapes</caption>${top(node.masks, 6, (m) => m.n)}</table></div>
@@ -273,23 +315,28 @@ function render() {
     ? `type Root = ${toTS(schema)}\n`
     : JSON.stringify(schema, null, 2) + '\n'
   // highlight every data value that reaches the output (enum members)
-  const enums = fields.filter((f) => f.decision?.leaks.length)
-  const tokens = [...new Set(enums.flatMap((f) => f.decision.leaks.map((v) => esc(JSON.stringify(v)))))]
+  const enums = fields.filter((f) => f.decision?.leaks.length || f.numEnum)
+  const tokens = [...new Set(enums.flatMap((f) => (f.decision?.leaks ?? []).map((v) => esc(JSON.stringify(v)))))]
     .sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   const html = esc(outText)
   $('out').innerHTML = tokens.length ? html.replace(new RegExp(tokens.join('|'), 'g'), '<mark>$&</mark>') : html
   $('leaks').innerHTML = enums.length
-    ? `<mark>Highlighted</mark> values come from the data: ${enums.map((f) => `<code>${esc(f.path)}</code>`).join(', ')}. Change the type to remove them.`
+    ? `Values from the data are in the output (text ones <mark>highlighted</mark>): ${enums.map((f) => `<code>${esc(f.path)}</code>`).join(', ')}. Change the type to remove them.`
     : 'No values from the data in this output; only field names.'
 }
 
 $('fields').addEventListener('change', (e) => {
-  const path = e.target.closest('li').dataset.path
-  if (e.target.matches('select')) {
-    const kind = e.target.value
-    setOverride(path, kind === 'auto' ? null : { kind, ...(kind === 'custom' && { regex: overrides[path]?.regex ?? '' }) })
+  const { path, parent, key } = e.target.closest('li').dataset
+  const kind = e.target.value
+  if (e.target.matches('select') && kind === 'split') setSplit(parent, key)
+  else if (e.target.matches('select[data-num]')) setOverride(path, { num: kind === 'enum' ? 'enum' : undefined })
+  else if (e.target.matches('select')) {
+    setOverride(path, { kind: kind === 'auto' ? undefined : kind, regex: kind === 'custom' ? (overrides[path]?.regex ?? '') : undefined })
     if (kind === 'custom') document.querySelector(`li[data-path="${CSS.escape(path)}"] input`)?.focus()
   } else if (e.target.matches('input')) setOverride(path, { kind: 'custom', regex: e.target.value })
+})
+$('fields').addEventListener('click', (e) => {
+  if (e.target.matches('[data-unsplit]')) setSplit(e.target.closest('li').dataset.parent, null)
 })
 $('fields').addEventListener('toggle', (e) => {
   const path = e.target.closest('li')?.dataset.path
@@ -300,6 +347,7 @@ $('reset').onclick = () => {
   if (!Object.keys(overrides).length || !confirm(`Reset all overrides for ${name}?`)) return
   overrides = {}
   localStorage.removeItem(key(name))
+  analyze()
   render()
 }
 

@@ -1,0 +1,62 @@
+// Run: node data-sniffer/infer.test.mjs
+import assert from 'node:assert/strict'
+import { add, build, coerce, newNode, toTS } from './infer.js'
+
+const users = Array.from({ length: 60 }, (_, i) => ({
+  id: `${String(i).padStart(8, '0')}-1111-4222-8333-444455556666`,
+  email: `user${i}@example.com`,
+  phone: i % 7 ? `+421 9${String(i).padStart(2, '0')} 123 456` : null,
+  status: ['active', 'banned', 'pending'][i % 3],
+  created: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T10:00:00Z`,
+  order: `AB-${1000 + i}`,
+  token: (i * 7919 + 12345).toString(36) + 'Zx9',
+  mostlyEmail: i ? `u${i}@example.com` : 'n/a',
+  bio: 'word '.repeat(i % 9) + i,
+  age: 20 + i,
+  ...(i % 5 ? {} : { note: `free text number ${i} here` }),
+}))
+const data = { users, byEmail: Object.fromEntries(users.map((u) => [u.email, { score: 1.5 }])) }
+
+const root = add(newNode(), data)
+const { schema, fields } = build(root)
+const u = schema.properties.users.items.properties
+
+assert.equal(u.id.format, 'uuid')
+assert.equal(u.email.format, 'email')
+assert.deepEqual(u.phone, { type: ['string', 'null'], format: 'phone' })
+assert.deepEqual(u.status.enum, ['active', 'banned', 'pending'])
+assert.equal(u.created.format, 'date-time')
+assert.equal(u.order.pattern, '^\\p{Lu}{2}\\-\\d{4}$')
+assert.match(u.token.pattern, /^\^\[\\p\{L\}\\d\]\{\d+,\d+\}\$$/) // mixed letters/digits fall back to the coarse mask
+assert.deepEqual(u.mostlyEmail, { type: 'string', description: '98% email' })
+assert.deepEqual(u.bio, { type: 'string' })
+assert.equal(u.age.type, 'integer')
+assert.ok(!schema.properties.users.items.required.includes('note'))
+
+// keys that are data collapse to a map; no email may appear anywhere in the output
+assert.deepEqual(schema.properties.byEmail.propertyNames, { format: 'email' })
+assert.equal(schema.properties.byEmail.additionalProperties.properties.score.type, 'number')
+assert.ok(!JSON.stringify(schema).includes('@example.com'))
+assert.ok(fields.some((f) => f.path === 'users[].email') && fields.some((f) => f.path === 'byEmail{}.score'))
+
+// overrides
+const over = build(root, {
+  'users[].status': { kind: 'string' },
+  'users[].email': { kind: 'custom', regex: '^user\\d+@' },
+  'users[].bio': { kind: 'custom', regex: '(' },
+}).schema.properties.users.items.properties
+assert.deepEqual(over.status, { type: 'string' })
+assert.equal(over.email.pattern, '^user\\d+@')
+assert.deepEqual(over.bio, { type: 'string' }) // invalid regex falls back
+
+const ts = toTS(schema)
+assert.match(ts, /email: string \/\* email \*\//)
+assert.match(ts, /phone: string \/\* phone \*\/ \| null/)
+assert.match(ts, /status: "active" \| "banned" \| "pending"/)
+assert.match(ts, /note\?: string/)
+assert.match(ts, /byEmail: Record<string \/\* email \*\/, \{/)
+
+assert.deepEqual(['', '007', '42', '1.5', 'true', '+421900123456', '12345678901234567890'].map(coerce),
+  [null, '007', 42, 1.5, true, '+421900123456', '12345678901234567890'])
+
+console.log('ok')

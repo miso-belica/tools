@@ -1,0 +1,300 @@
+// Shape inference: accumulate stats over parsed values, then build a JSON Schema.
+// No DOM or globals here so `node infer.test.mjs` can run it.
+
+const MAX_VALUES = 50_000 // distinct values tracked per field; beyond this, stats are a sample
+const MAX_MASKS = 200
+const ENUM_MAX = 10
+const PATTERN_COVERAGE = 0.95
+const MIN_PATTERN_SAMPLES = 5 // a regex from fewer strings just fingerprints them
+
+export const FORMATS = {
+  uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
+  'date-time': /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i,
+  date: /^\d{4}-\d\d-\d\d$/,
+  time: /^\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/i,
+  ipv4: /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/,
+  uri: /^[a-z][a-z0-9+.-]*:\/\/\S+$/i,
+  // shortcut: only "+"-prefixed numbers, national formats need a country; add libphonenumber-js if that matters
+  phone: /^\+(?:[\s().-]*\d){7,15}$/,
+}
+
+const detectFormat = (s) => (s.length > 2048 ? undefined : Object.keys(FORMATS).find((f) => FORMATS[f].test(s)))
+
+/** CSV cells and XML text are always strings; turn the obvious ones into JSON scalars. */
+export function coerce(s) {
+  if (s === '') return null
+  if (s === 'true' || s === 'false') return s === 'true'
+  // leading zeros (zip codes) and >15 digits (ids) stay strings
+  if (s.length <= 15 && /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(s)) return Number(s)
+  return s
+}
+
+/** XML element -> plain value: attributes as "@name", child elements as arrays keyed by tag. */
+export function fromXml(el) {
+  const text = el.children.length ? '' : el.textContent.trim() // shortcut: text mixed with child elements is ignored
+  if (!el.attributes.length && !el.children.length) return coerce(text)
+  const o = Object.create(null)
+  for (const a of el.attributes) o['@' + a.name] = coerce(a.value)
+  for (const c of el.children) (o[c.tagName] ??= []).push(fromXml(c))
+  if (text) o['#text'] = coerce(text)
+  return o
+}
+
+export const newNode = () => ({
+  count: 0, nulls: 0, strings: 0, ints: 0, floats: 0, bools: 0, objects: 0, arrays: 0,
+  values: new Map(), overflow: false, formats: {}, masks: new Map(), coarse: new Map(),
+  props: new Map(), items: null,
+})
+
+export function add(node, v) {
+  node.count++
+  if (v === null || v === undefined) node.nulls++
+  else if (typeof v === 'string') addString(node, v)
+  else if (typeof v === 'number') Number.isInteger(v) ? node.ints++ : node.floats++
+  else if (typeof v === 'boolean') node.bools++
+  else if (Array.isArray(v)) {
+    node.arrays++
+    node.items ??= newNode()
+    for (const x of v) add(node.items, x)
+  } else {
+    node.objects++
+    for (const k in v) {
+      let p = node.props.get(k)
+      if (!p) node.props.set(k, (p = newNode()))
+      add(p, v[k])
+    }
+  }
+  return node
+}
+
+function addString(node, s) {
+  node.strings++
+  bumpValue(node, s, 1)
+  const f = detectFormat(s)
+  if (f) node.formats[f] = (node.formats[f] ?? 0) + 1
+  const runs = maskRuns(s)
+  if (!runs) return
+  bumpMask(node.masks, runs)
+  bumpMask(node.coarse, coarsen(runs))
+}
+
+function bumpValue(node, s, n) {
+  if (node.values.has(s) || node.values.size < MAX_VALUES) node.values.set(s, (node.values.get(s) ?? 0) + n)
+  else node.overflow = true
+}
+
+// Mask: each char becomes a class (A upper, a lower, 9 digit, anything else itself), runs collapsed.
+function maskRuns(s) {
+  if (s.length > 64) return null // long strings are free text
+  const runs = []
+  for (const c of s) {
+    const cls = c >= '0' && c <= '9' ? '9' : c.toLowerCase() !== c ? 'A' : c.toUpperCase() !== c ? 'a' : c
+    const last = runs.at(-1)
+    if (last?.[0] === cls) last[1]++
+    else runs.push([cls, 1])
+  }
+  return runs
+}
+
+// Second chance for ids/tokens like "a3F9c2": letters and digits merge into one class "w".
+function coarsen(runs) {
+  const out = []
+  for (const [cls, len] of runs) {
+    const c = 'Aa9'.includes(cls) ? 'w' : cls
+    const last = out.at(-1)
+    if (last?.[0] === c) last[1] += len
+    else out.push([c, len])
+  }
+  return out
+}
+
+function bumpMask(masks, runs, n = 1, max = runs) {
+  const key = runs.map((r) => r[0]).join('')
+  let m = masks.get(key)
+  if (!m) {
+    if (masks.size >= MAX_MASKS) return
+    masks.set(key, (m = { n: 0, min: runs.map((r) => r[1]), max: max.map((r) => r[1]) }))
+  }
+  m.n += n
+  runs.forEach((r, i) => (m.min[i] = Math.min(m.min[i], r[1])))
+  max.forEach((r, i) => (m.max[i] = Math.max(m.max[i], r[1])))
+}
+
+const ATOMS = { A: '\\p{Lu}', a: '\\p{Ll}', 9: '\\d', w: '[\\p{L}\\d]' }
+
+function maskRegex(key, m) {
+  return [...key]
+    .map((c, i) => {
+      const atom = ATOMS[c] ?? c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+      const [lo, hi] = [m.min[i], m.max[i]]
+      return atom + (lo !== hi ? `{${lo},${hi}}` : lo > 1 ? `{${lo}}` : '')
+    })
+    .join('')
+}
+
+/** Best regex built from the top one or two masks; `n` is how many strings it covers. */
+export function inferPattern(node) {
+  let best = null
+  for (const masks of [node.masks, node.coarse]) {
+    const top = [...masks].sort((a, b) => b[1].n - a[1].n).slice(0, 2)
+    if (!top.length) continue
+    const use = top[0][1].n >= PATTERN_COVERAGE * node.strings ? top.slice(0, 1) : top
+    const body = use.map(([k, m]) => maskRegex(k, m))
+    const cand = { regex: `^${body.length > 1 ? `(?:${body.join('|')})` : body[0]}$`, n: use.reduce((s, [, m]) => s + m.n, 0) }
+    if (cand.n >= PATTERN_COVERAGE * node.strings) return cand
+    best ??= cand
+  }
+  return best
+}
+
+/** What a string field becomes. `ov` is the user's override: { kind, regex }. */
+export function decide(node, ov = {}) {
+  const pat = inferPattern(node)
+  const [topFormat, topN = 0] = Object.entries(node.formats).sort((a, b) => b[1] - a[1])[0] ?? []
+  const full = topN === node.strings && topFormat
+  const mostly = topN >= node.strings / 2 // a mostly-matching format says more than an overfit mask
+  const auto = full
+    ? 'f:' + full
+    : !node.overflow && node.values.size <= ENUM_MAX && node.strings >= 2 * node.values.size
+      ? 'enum'
+      : pat && !mostly && node.strings >= MIN_PATTERN_SAMPLES && pat.n >= PATTERN_COVERAGE * node.strings
+        ? 'pattern'
+        : 'string'
+  let kind = ov.kind && ov.kind !== 'auto' ? ov.kind : auto
+  if ((kind === 'enum' && node.overflow) || (kind === 'pattern' && !pat)) kind = 'string'
+  const d = { kind, auto, pat, match: node.strings }
+  if (kind.startsWith('f:')) d.match = node.formats[kind.slice(2)] ?? 0
+  else if (kind === 'pattern') d.match = pat.n
+  else if (kind === 'custom') {
+    try {
+      const re = new RegExp(ov.regex ?? '', 'u')
+      let hit = 0, seen = 0
+      for (const [v, n] of node.values) { seen += n; if (re.test(v)) hit += n }
+      d.match = seen ? Math.round((hit / seen) * node.strings) : 0 // scaled when values overflowed
+      d.regex = ov.regex ?? ''
+    } catch (e) {
+      d.error = e.message
+      d.kind = 'string'
+    }
+  } else if (kind === 'string' && mostly && (!ov.kind || ov.kind === 'auto')) {
+    d.note = `${Math.floor((topN / node.strings) * 100)}% ${topFormat}`
+  }
+  return d
+}
+
+function stringSchema(node, d) {
+  const s = { type: 'string' }
+  if (d.kind.startsWith('f:')) s.format = d.kind.slice(2)
+  else if (d.kind === 'enum') s.enum = [...node.values.keys()].sort()
+  else if (d.kind === 'pattern') s.pattern = d.pat.regex
+  else if (d.kind === 'custom') s.pattern = d.regex
+  else if (d.note) s.description = d.note
+  return s
+}
+
+function merge(into, from) {
+  for (const k of ['count', 'nulls', 'strings', 'ints', 'floats', 'bools', 'objects', 'arrays']) into[k] += from[k]
+  into.overflow ||= from.overflow
+  for (const [v, n] of from.values) bumpValue(into, v, n)
+  for (const f in from.formats) into.formats[f] = (into.formats[f] ?? 0) + from.formats[f]
+  for (const which of ['masks', 'coarse'])
+    for (const [key, m] of from[which]) {
+      const runs = (lens) => [...key].map((c, i) => [c, lens[i]])
+      bumpMask(into[which], runs(m.min), m.n, runs(m.max))
+    }
+  for (const [k, p] of from.props) {
+    if (!into.props.has(k)) into.props.set(k, newNode())
+    merge(into.props.get(k), p)
+  }
+  if (from.items) merge((into.items ??= newNode()), from.items)
+  return into
+}
+
+const keyKind = (k) => (/^\d+$/.test(k) ? 'integer' : detectFormat(k))
+const signature = (n) => (n.objects && !n.strings && !n.arrays ? [...n.props.keys()].sort().join('\0') : null)
+
+/** Object whose keys are data (ids, emails...) rather than field names. Returns { format } or undefined. */
+function mapKeys(node) {
+  const keys = [...node.props.keys()]
+  const kind = keys.length >= 3 && keyKind(keys[0])
+  if (kind && keys.every((k) => keyKind(k) === kind)) return { format: kind }
+  if (keys.length > 20) {
+    const sig = signature(node.props.get(keys[0]))
+    if (sig !== null && keys.every((k) => signature(node.props.get(k)) === sig)) return {}
+  }
+}
+
+/** -> { schema, fields }: JSON Schema plus one entry per scalar field for the UI. */
+export function build(root, overrides = {}) {
+  const fields = []
+  const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', ...walk(root, '', root.count) }
+  return { schema, fields }
+
+  function walk(node, path, parentCount) {
+    const alts = []
+    const field = { path, node, present: parentCount ? node.count / parentCount : 1 }
+    if (node.strings) {
+      field.decision = decide(node, overrides[path])
+      alts.push(stringSchema(node, field.decision))
+    }
+    if (node.floats) alts.push({ type: 'number' })
+    else if (node.ints) alts.push({ type: 'integer' })
+    if (node.bools) alts.push({ type: 'boolean' })
+    if (alts.length || (node.nulls && !node.objects && !node.arrays)) fields.push(field)
+    if (node.objects) {
+      const map = mapKeys(node)
+      if (map) {
+        const value = [...node.props.values()].reduce(merge, newNode())
+        const names = map.format === 'integer' ? { pattern: '^\\d+$' } : map.format && { format: map.format }
+        alts.push({ type: 'object', ...(names && { propertyNames: names }), additionalProperties: walk(value, path + '{}') })
+      } else {
+        const properties = {}, required = []
+        for (const [k, p] of node.props) {
+          properties[k] = walk(p, path ? `${path}.${k}` : k, node.objects)
+          if (p.count === node.objects) required.push(k)
+        }
+        alts.push({ type: 'object', properties, required, additionalProperties: false })
+      }
+    }
+    if (node.arrays) alts.push({ type: 'array', ...(node.items && { items: walk(node.items, path + '[]') }) })
+    if (!alts.length) return node.nulls ? { type: 'null' } : {}
+    if (alts.length > 1) return { anyOf: node.nulls ? [...alts, { type: 'null' }] : alts }
+    const s = alts[0]
+    if (node.nulls) {
+      s.type = [s.type, 'null']
+      s.enum?.push(null)
+    }
+    return s
+  }
+}
+
+/** JSON Schema (the subset `build` emits) -> TypeScript type expression. */
+export function toTS(s, ind = '') {
+  if (s.anyOf) return s.anyOf.map((x) => toTS(x, ind)).join(' | ')
+  const types = [].concat(s.type ?? [])
+  const t = types.find((x) => x !== 'null')
+  const note = (x) => (x ? ` /* ${x.replaceAll('*/', '*\\/')} */` : '')
+  let out
+  if (t === 'string')
+    out = s.enum
+      ? s.enum.filter((v) => v !== null).map((v) => JSON.stringify(v)).join(' | ')
+      : 'string' + note(s.format ?? (s.pattern ? `/${s.pattern}/` : s.description))
+  else if (t === 'integer') out = 'number /* integer */'
+  else if (t === 'number' || t === 'boolean') out = t
+  else if (t === 'array') {
+    const item = s.items ? toTS(s.items, ind) : 'unknown'
+    out = /^\w+$/.test(item) ? item + '[]' : `Array<${item}>`
+  } else if (t === 'object' && s.properties) {
+    const inner = ind + '  '
+    const lines = Object.entries(s.properties).map(([k, v]) => {
+      const key = /^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)
+      return `${inner}${key}${s.required.includes(k) ? '' : '?'}: ${toTS(v, inner)}`
+    })
+    out = lines.length ? `{\n${lines.join('\n')}\n${ind}}` : '{}'
+  } else if (t === 'object') {
+    const names = s.propertyNames
+    out = `Record<string${note(names?.format ?? names?.pattern)}, ${toTS(s.additionalProperties, ind)}>`
+  } else return types.length ? 'null' : 'unknown'
+  return types.includes('null') ? out + ' | null' : out
+}

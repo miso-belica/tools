@@ -1,6 +1,6 @@
 // Run: node data-sniffer/infer.test.mjs
 import assert from 'node:assert/strict'
-import { add, build, coerce, newNode, numStats, toTS } from './infer.js'
+import { add, build, coerce, newNode, numStats, strStats, toTS } from './infer.js'
 
 const users = Array.from({ length: 60 }, (_, i) => ({
   id: `${String(i).padStart(8, '0')}-1111-4222-8333-444455556666`,
@@ -67,5 +67,8 @@ assert.deepEqual(['', '007', '42', '1.5', 'true', '+421900123456', '123456789012
 const st = numStats(add(newNode(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 100]).items)
 assert.deepEqual([st.min, st.q1, st.median, st.q3, st.max, st.mean], [1, 3.25, 5.5, 7.75, 100, 14.5])
 assert.deepEqual([st.outliersLow, st.outliersHigh, st.whiskerHi, st.dots], [0, 1, 9, [100]])
+
+const ss = strStats(add(newNode(), ['Active', 'active', 'active ', 'x', '2025-09-04', '2024-01-02T10:00:00Z', '2026-03-01']).items)
+assert.deepEqual(ss, { minLen: 1, maxLen: 20, padded: 1, variants: 1, example: ['Active', 'active', 'active '], dateMin: '2024-01-02T10:00:00Z', dateMax: '2026-03-01' })
 
 console.log('ok')

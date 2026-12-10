@@ -339,3 +339,28 @@ export function numStats(node) {
     distinct: new Set(a).size, zeros: a.filter((x) => x === 0).length,
   })
 }
+
+/** Length range, date range and dirty values of a string field, from the tracked values. For the UI only. */
+export function strStats(node) {
+  if (node.sstats || !node.values.size) return node.sstats
+  let minLen = Infinity, maxLen = 0, padded = 0, dateMin, dateMax
+  const folded = new Map() // trimmed lowercase -> the distinct spellings seen
+  for (const [v, n] of node.values) {
+    minLen = Math.min(minLen, v.length)
+    maxLen = Math.max(maxLen, v.length)
+    const t = v.trim()
+    if (t !== v) padded += n
+    const k = t.toLowerCase()
+    folded.has(k) ? folded.get(k).push(v) : folded.set(k, [v])
+    if (FORMATS.date.test(v) || FORMATS['date-time'].test(v)) {
+      const ms = Date.parse(v)
+      if (!(ms >= dateMin?.[0])) dateMin = [ms, v]
+      if (!(ms <= dateMax?.[0])) dateMax = [ms, v]
+    }
+  }
+  const variants = [...folded.values()].filter((g) => g.length > 1)
+  return (node.sstats = {
+    minLen, maxLen, padded, variants: variants.length, example: variants[0],
+    dateMin: dateMin?.[1], dateMax: dateMax?.[1],
+  })
+}

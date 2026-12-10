@@ -105,7 +105,7 @@
 
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, toTS } from './infer.js'
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js'
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -204,6 +204,21 @@ function numHtml(node) {
   <div class="muted">${esc(text)}</div>`
 }
 
+// Length range, date range and dirty values of a string field; on screen only.
+function strHtml(node) {
+  const s = strStats(node)
+  if (!s) return ''
+  const info = [
+    `length ${s.minLen === s.maxLen ? s.minLen : `${s.minLen}–${s.maxLen}`}`,
+    s.dateMin && `dates ${s.dateMin} … ${s.dateMax}`,
+  ].filter(Boolean).join(' · ')
+  const dirty = [
+    s.padded && `${s.padded} value${s.padded > 1 ? "s" : ""} (${pct(s.padded, node.strings)}) with leading or trailing spaces`,
+    s.variants && `${s.variants} value${s.variants > 1 ? 's' : ''} spelled differently only by case or spaces, e.g. ${s.example.map((v) => JSON.stringify(v)).join(' / ')}`,
+  ].filter(Boolean).join(' · ')
+  return `<div class="muted">${esc(info)}</div>${dirty ? `<div class="muted" style="color:var(--bad)">⚠ ${esc(dirty)}</div>` : ''}`
+}
+
 function fieldHtml(f) {
   const { node, decision: d, path } = f
   const types = [node.strings && 'string', node.floats ? 'number' : node.ints && 'integer', node.bools && 'boolean'].filter(Boolean)
@@ -231,6 +246,7 @@ function fieldHtml(f) {
     </div>` : ''}
     ${d?.error ? `<div style="color:var(--bad)">${esc(d.error)}</div>` : ''}
     <div class="muted">${esc(stats)}</div>
+    ${strHtml(node)}
     ${numHtml(node)}
     ${d ? `<details${open.has(path) ? ' open' : ''}><summary>Values and shapes (on screen only, never in the output)</summary>
       <div class="cols"><table><caption>Top values</caption>${top(node.values, 10, (n) => n)}</table>

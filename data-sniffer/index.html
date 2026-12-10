@@ -35,7 +35,7 @@
   .file:focus-within { outline: 2px solid var(--accent); }
   textarea { width: 100%; min-height: 8rem; font-family: ui-monospace, monospace; font-size: .85rem; }
   .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
-  #error { color: var(--bad); font-weight: 600; }
+  #error { color: var(--bad); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
   #work { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
   @media (min-width: 1000px) {
     #work { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
@@ -103,9 +103,18 @@
   </section>
 </main>
 
+<script>
+// Any failure anywhere must be visible (and copyable); registered first so it also catches a module that fails to load.
+function showError(e) {
+  document.getElementById('status').textContent = ''
+  document.getElementById('error').textContent = (e?.stack?.includes(e.message) ? e.stack : `${e?.name ?? 'Error'}: ${e?.message ?? e}\n${e?.stack ?? ''}`).trim()
+}
+addEventListener('error', (e) => showError(e.error ?? e.message ?? `Could not load ${e.target?.src ?? 'a resource'}`), true)
+addEventListener('unhandledrejection', (e) => showError(e.reason))
+</script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js'
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=4' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -148,7 +157,7 @@ async function load(text, fileName) {
     root = add(newNode(), parse(text, fileName))
   } catch (e) {
     $('status').textContent = ''
-    $('error').textContent = e.message
+    $('error').textContent = e.message // expected: bad input, no stack needed
     return
   }
   name = fileName
@@ -317,7 +326,11 @@ $('download').onclick = () => {
 }
 
 const openFile = async (file) => file && load(await file.text(), file.name)
-$('file').onchange = (e) => openFile(e.target.files[0])
+$('file').onchange = (e) => {
+  const file = e.target.files[0]
+  e.target.value = '' // otherwise picking the same file again fires no change event
+  openFile(file)
+}
 $('analyze').onclick = () => $('paste').value.trim() && load($('paste').value, 'pasted')
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drag') })
 addEventListener('dragleave', () => document.body.classList.remove('drag'))

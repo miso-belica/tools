@@ -125,7 +125,7 @@ addEventListener('unhandledrejection', (e) => showError(e.reason))
 </script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=8' // bump when infer.js changes: a cached old copy breaks the import
+import { FORMATS, MAX_VALUES, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=9' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -288,6 +288,17 @@ function strHtml(node) {
   return `<div class="muted">${esc(info)}</div>${dirty ? `<div class="muted" style="color:var(--bad)">⚠ ${esc(dirty)}</div>` : ''}`
 }
 
+function mostFrequent(map, n, count) {
+  const best = []
+  for (const e of map) {
+    if (best.length === n && count(e[1]) <= count(best[n - 1][1])) continue
+    best.push(e)
+    best.sort((a, b) => count(b[1]) - count(a[1]))
+    if (best.length > n) best.pop()
+  }
+  return best
+}
+
 function fieldHtml(f) {
   if (f.variant) return `<li class="variant" data-parent="${esc(f.parent)}">
     <div class="row"><span class="badge">${esc(f.badge)}</span>
@@ -307,7 +318,8 @@ function fieldHtml(f) {
     bad && `${pct(bad, node.count)} mismatch`,
     !d && (types.join(' | ') || 'null'),
   ].filter(Boolean).join(' · ')
-  const top = (map, n, count) => [...map].sort((a, b) => count(b[1]) - count(a[1])).slice(0, n)
+  // the n most frequent entries in one pass (maps can hold a million entries), kept on the node between renders
+  const top = (map, n, count) => ((node.top ??= new Map()).get(map) ?? node.top.set(map, mostFrequent(map, n, count)).get(map))
     .map(([k, v]) => `<tr><td>${esc(k) || '<i>(empty)</i>'}</td><td>×${count(v)}</td><td>${pct(count(v), node.strings)}</td></tr>`).join('')
   const ov = overrides[path]
   return `<li data-path="${esc(path)}" data-parent="${esc(f.parent ?? '')}" data-key="${esc(f.key ?? '')}" class="${d?.leaks.length || f.numEnum ? 'leak' : ''}">
@@ -329,7 +341,7 @@ function fieldHtml(f) {
       <div class="cols"><table><caption>Top values</caption>${top(node.values, 10, (n) => n)}</table>
         <table><caption>Top shapes</caption>${top(node.masks, 6, (m) => m.n)}</table></div>
       <div class="muted">Shape: A = uppercase letters, a = lowercase letters, 9 = digits, everything else as is; repeats are collapsed, so <code>AaAa Aa 9</code> fits "FreeStyle Libre 3". The inferred regex is built from the top shapes.</div>
-      ${node.overflow ? '<div class="muted">Value stats are based on the first 50,000 distinct values.</div>' : ''}
+      ${node.overflow ? `<div class="muted">Value stats are based on the first ${MAX_VALUES.toLocaleString('en')} distinct values.</div>` : ''}
     </details>` : ''}
   </li>`
 }

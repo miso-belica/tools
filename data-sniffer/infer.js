@@ -1,7 +1,8 @@
 // Shape inference: accumulate stats over parsed values, then build a JSON Schema.
 // No DOM or globals here so `node infer.test.mjs` can run it.
 
-const MAX_VALUES = 50_000 // distinct values tracked per field; beyond this, stats are a sample
+// distinct values tracked per field; beyond this, value stats are a sample. A cap only so a huge column of unique text cannot exhaust memory
+export const MAX_VALUES = 1_000_000
 const MAX_MASKS = 200
 const ENUM_MAX = 10
 const PATTERN_COVERAGE = 0.95

@@ -66,7 +66,7 @@ assert.deepEqual(['', '007', '42', '1.5', 'true', '+421900123456', '123456789012
 
 const st = numStats(add(newNode(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 100]).items)
 assert.deepEqual([st.min, st.q1, st.median, st.q3, st.max, st.mean], [1, 3.25, 5.5, 7.75, 100, 14.5])
-assert.deepEqual([st.outliersLow, st.outliersHigh, st.whiskerHi, st.dots], [0, 1, 9, [100]])
+assert.deepEqual([st.low, st.high, st.whiskerLo, st.whiskerHi], [0, { n: 1, min: 100, median: 100, max: 100, mean: 100 }, 1, 9])
 
 const ss = strStats(add(newNode(), ['Active', 'active', 'active ', 'x', '2025-09-04', '2024-01-02T10:00:00Z', '2026-03-01']).items)
 assert.deepEqual(ss, { minLen: 1, maxLen: 20, padded: 1, variants: 1, example: ['Active', 'active', 'active '], dateMin: '2024-01-02T10:00:00Z', dateMax: '2026-03-01' })
@@ -75,7 +75,8 @@ assert.deepEqual(ss, { minLen: 1, maxLen: 20, padded: 1, variants: 1, example: [
 const rows = Array.from({ length: 30 }, (_, i) => ({ dev: 'X' + i, type: i % 3 ? 0 : 1, glucose: i % 3 ? 5 + i : null, note: i % 3 ? null : `n${i}`, never: null }))
 const split = build(add(newNode(), rows, { '[]': 'type' }))
 const un = split.schema.items
-assert.deepEqual([Object.keys(un.properties), un.required, un.additionalProperties], [['dev'], ['dev'], undefined])
+assert.deepEqual([Object.keys(un.properties), un.required, un.additionalProperties], [['dev', 'never'], ['dev', 'never'], undefined])
+assert.deepEqual([un.properties.never, split.empty], [{ type: 'null' }, ['[].never']])
 assert.deepEqual(un.anyOf.map((v) => [v.properties.type, Object.keys(v.properties)]), [
   [{ const: 0 }, ['type', 'glucose']],
   [{ const: 1 }, ['type', 'note']],
@@ -88,7 +89,7 @@ assert.deepEqual(split.fields.map((f) => [f.path, f.label, f.badge]), [
   ['[]<type=1>.note', '[].note', 'type = 1'],
 ])
 assert.deepEqual([split.fields[1].count, split.fields[1].total, split.fields[2].parent, split.fields[2].key, split.fields[0].node.count], [20, 30, '[]', 'glucose', 30])
-assert.match(toTS(split.schema), /dev: string.*\n\} & \(\{\n\s+type: 0\n\s+glucose: number/)
+assert.match(toTS(split.schema), /dev: string.*\n\s+never: null\n\} & \(\{\n\s+type: 0\n\s+glucose: number/)
 
 // always-null fields stay in the schema but are hidden from the field list
 const plain = build(add(newNode(), rows))

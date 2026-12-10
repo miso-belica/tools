@@ -298,8 +298,12 @@ export function build(root, overrides = {}) {
       const kind = (p) => [p.strings && decide(p).kind.replace(/^(?!f:).*/, 'string'), p.nums.length && 'number', p.bools && 'boolean', p.objects && 'object', p.arrays && 'array'].filter(Boolean).join()
       const keys = [...new Set(variants.flatMap(([, o]) => [...o.props.keys()]))].filter((k) => k !== node.splitKey)
       // a field with values of the same kind in every variant is described once, for all of them
-      const shared = keys.filter((k) => variants.every(([, o]) => live(o.props.get(k))) && new Set(variants.map(([, o]) => kind(o.props.get(k)))).size === 1)
-      const common = new Map(shared.map((k) => [k, variants.reduce((m, [, o]) => merge(m, o.props.get(k)), newNode())]))
+      // ...and so is a field that is empty in all of them
+      const shared = keys.filter((k) => {
+        const ps = variants.map(([, o]) => o.props.get(k))
+        return !ps.some(live) || (ps.every(live) && new Set(ps.map(kind)).size === 1)
+      })
+      const common = new Map(shared.map((k) => [k, variants.reduce((m, [, o]) => (o.props.has(k) ? merge(m, o.props.get(k)) : m), newNode())]))
       const union = shared.length ? object(common, node.objects, path, { strict: false }) : { type: 'object' }
       union.anyOf = variants.map(([value, o]) => {
         const tag = { variant: true, path: `${path}<${node.splitKey}=${JSON.stringify(value)}>`, parent: raw, key: node.splitKey, value, count: o.objects, total: node.objects }
@@ -387,11 +391,10 @@ export function numStats(node) {
   while (a[lo] < loFence) lo++
   while (a[hi] > hiFence) hi--
   const distinct = new Set(a)
-  // distinct outlier positions to draw, capped per side
-  const dots = [...new Set([...a.subarray(0, lo).subarray(0, 100), ...a.subarray(hi + 1).subarray(-100)])]
+  const part = (b) => b.length && { n: b.length, min: b[0], median: b[(b.length - 1) >> 1], max: b.at(-1), mean: b.reduce((x, y) => x + y, 0) / b.length }
   return (node.stats = {
     min: a[0], q1, median, q3, max: a[last], mean, sd: Math.sqrt(sq / a.length),
-    whiskerLo: a[lo], whiskerHi: a[hi], outliersLow: lo, outliersHigh: last - hi, dots,
+    whiskerLo: a[lo], whiskerHi: a[hi], low: part(a.subarray(0, lo)), high: part(a.subarray(hi + 1)), // outliers below / above the fences, 0 when none
     distinct: distinct.size, zeros: a.filter((x) => x === 0).length,
     values: distinct.size <= 100 ? [...distinct] : null, // sorted; offered as an enum
   })

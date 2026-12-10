@@ -44,7 +44,7 @@
     #out { max-height: calc(100dvh - 8rem); }
   }
   #fields { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); align-items: start; }
-  #fields li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
+  #fields > li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
   #fields li.leak { border-color: var(--leak); box-shadow: inset 4px 0 var(--leak); }
   .path { font-family: ui-monospace, monospace; font-weight: 600; overflow-wrap: anywhere; }
   .bar { display: flex; height: .5rem; border-radius: 4px; overflow: hidden; background: var(--line); margin: .4rem 0; }
@@ -67,7 +67,10 @@
   .box { display: block; width: 100%; height: 1.4rem; margin: .4rem 0 .1rem; overflow: visible; }
   .box line, .box rect { stroke: var(--text); stroke-width: 1.5; fill: var(--line); }
   .box .med { stroke: var(--accent); stroke-width: 3; }
-  .box .out { stroke: var(--bad); stroke-width: 2; }
+  .outliers { width: 100%; border-collapse: collapse; font-size: .8rem; margin-top: .4rem; text-align: right; font-variant-numeric: tabular-nums; }
+  .outliers caption { text-align: left; color: var(--muted); } .outliers th { color: var(--muted); font-weight: 400; }
+  .outliers th[scope=row] { text-align: left; color: var(--bad); }
+  .empty ul { margin: .3rem 0 0; padding-left: 1.2rem; font-family: ui-monospace, monospace; font-size: .85rem; }
   mark { background: var(--leak); color: inherit; border-radius: 3px; }
 </style>
 </head>
@@ -101,8 +104,8 @@
   </section>
   <section id="outPane">
     <div class="row">
-      <label><input type="radio" name="out" value="schema" checked> JSON Schema</label>
-      <label><input type="radio" name="out" value="ts"> TypeScript</label>
+      <label><input type="radio" name="out" value="ts" checked> TypeScript</label>
+      <label><input type="radio" name="out" value="schema"> JSON Schema</label>
       <button id="copy" style="margin-left:auto">Copy</button>
       <button id="download">Download</button>
     </div>
@@ -122,7 +125,7 @@ addEventListener('unhandledrejection', (e) => showError(e.reason))
 </script>
 <script src="vendor/papaparse.min.js"></script>
 <script type="module">
-import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=6' // bump when infer.js changes: a cached old copy breaks the import
+import { FORMATS, add, build, coerce, fromXml, newNode, numStats, strStats, toTS } from './infer.js?v=7' // bump when infer.js changes: a cached old copy breaks the import
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -226,16 +229,18 @@ function numHtml(f) {
   const { node } = f
   const s = numStats(node)
   if (!s) return ''
-  const x = (v) => (s.max > s.min ? ((v - s.min) / (s.max - s.min)) * 100 : 50).toFixed(2)
+  // the plot spans the whiskers only; outliers get their own table so they cannot squash the box
+  const x = (v) => (s.whiskerHi > s.whiskerLo ? ((v - s.whiskerLo) / (s.whiskerHi - s.whiskerLo)) * 100 : 50).toFixed(2)
   const line = (x1, y1, x2, y2, extra = '') => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" vector-effect="non-scaling-stroke" ${extra}/>`
-  const outliers = s.outliersLow + s.outliersHigh
-  const five = [['min', s.min], ['Q1', s.q1], ['median', s.median], ['Q3', s.q3], ['max', s.max]]
+  const outliers = (s.low?.n ?? 0) + (s.high?.n ?? 0)
+  const five = [['min', s.whiskerLo], ['Q1', s.q1], ['median', s.median], ['Q3', s.q3], ['max', s.whiskerHi]]
+  const outRow = (name, o) => o ? `<tr><th scope="row">${name}</th>${[o.n, pct(o.n, node.nums.length), num(o.min), num(o.median), num(o.max), num(o.mean)].map((v) => `<td>${v}</td>`).join('')}</tr>` : ''
   const isEnum = overrides[f.path]?.num === 'enum'
   const type = node.floats ? 'number' : 'integer'
   const text = [
     `avg ${num(s.mean)}`, `std dev ${num(s.sd)}`, `${s.distinct} distinct`,
     s.zeros && `${pct(s.zeros, node.nums.length)} zeros`,
-    outliers ? `${outliers} outliers (${pct(outliers, node.nums.length)}: ${s.outliersLow} low, ${s.outliersHigh} high)` : 'no outliers',
+    !outliers && 'no outliers',
   ].filter(Boolean).join(' · ')
   return `<div class="row"><select data-num aria-label="Type of ${esc(f.path)}">
       <option value="auto">Auto: ${type}</option>
@@ -246,10 +251,12 @@ function numHtml(f) {
     ${line(x(s.whiskerLo), 5, x(s.whiskerHi), 5)}${line(x(s.whiskerLo), 3, x(s.whiskerLo), 7)}${line(x(s.whiskerHi), 3, x(s.whiskerHi), 7)}
     <rect x="${x(s.q1)}" y="1.5" width="${(x(s.q3) - x(s.q1)).toFixed(2)}" height="7" vector-effect="non-scaling-stroke"/>
     ${line(x(s.median), 1.5, x(s.median), 8.5, 'class="med"')}
-    ${s.dots.map((v) => line(x(v), 4, x(v), 6, 'class="out"')).join('')}
   </svg>
   <dl class="five">${five.map(([k, v]) => `<div><dt>${k}</dt><dd>${num(v)}</dd></div>`).join('')}</dl>
-  <div class="muted">${esc(text)}</div>`
+  <div class="muted">${esc(text)}${outliers ? ' · plot and min/max above are without outliers' : ''}</div>
+  ${outliers ? `<table class="outliers"><caption>Outliers (beyond 1.5 × the Q1–Q3 range)</caption>
+    <tr><td></td><th>count</th><th>share</th><th>min</th><th>median</th><th>max</th><th>avg</th></tr>
+    ${outRow('low', s.low)}${outRow('high', s.high)}</table>` : ''}`
 }
 
 // Length range, date range and dirty values of a string field; on screen only.
@@ -312,8 +319,9 @@ function fieldHtml(f) {
 
 function render() {
   const { schema, fields, empty } = build(root, overrides)
-  $('fields').innerHTML = fields.map(fieldHtml).join('') + (empty.length
-    ? `<li class="variant muted">${empty.length} always-empty field${empty.length > 1 ? 's' : ''} hidden: ${empty.map((p) => `<code>${esc(p)}</code>`).join(', ')}</li>` : '')
+  $('fields').innerHTML = (empty.length
+    ? `<li class="variant empty muted">${empty.length} always-empty field${empty.length > 1 ? 's' : ''} (in the output as null, no card):
+      <ul>${empty.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></li>` : '') + fields.map(fieldHtml).join('')
   outText = document.querySelector('[name=out]:checked').value === 'ts'
     ? `type Root = ${toTS(schema)}\n`
     : JSON.stringify(schema, null, 2) + '\n'
@@ -358,9 +366,9 @@ $('reset').onclick = () => {
 
 // output format lives in the URL so it survives reloads and links
 const params = new URLSearchParams(location.search)
-if (params.get('out') === 'ts') document.querySelector('[name=out][value=ts]').checked = true
+if (params.get('out') === 'schema') document.querySelector('[name=out][value=schema]').checked = true
 for (const r of document.querySelectorAll('[name=out]')) r.onchange = () => {
-  r.value === 'ts' ? params.set('out', 'ts') : params.delete('out')
+  r.value === 'schema' ? params.set('out', 'schema') : params.delete('out')
   history.replaceState(null, '', location.pathname + (params.size ? '?' + params : ''))
   if (root) render()
 }

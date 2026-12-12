@@ -19,3 +19,4 @@
 1. [Blind Review](https://miso-belica.github.io/tools/blind-review.html)
 1. [Slides](https://miso-belica.github.io/tools/slides/)
 1. [Data Sniffer](https://miso-belica.github.io/tools/data-sniffer/)
+1. [Glucose Patterns](https://miso-belica.github.io/tools/glucose/)

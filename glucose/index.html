@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<!-- No connect-src, img-src or form-action: health data cannot leave this page. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Glucose Patterns</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f6f4ef, #14161c);
+    --surface: light-dark(#ffffff, #1e212a);
+    --line: light-dark(#d9d5cb, #343846);
+    --grid: light-dark(#ebe8e1, #2a2e3a);
+    --text: light-dark(#1c1d22, #eceef4);
+    --muted: light-dark(#666a75, #9a9fb0);
+    --accent: light-dark(#2f5fd0, #86a8ff);
+    --bad: light-dark(#c23b3b, #ff8d8d);
+    /* glucose ranges: very low, low, in range, high, very high */
+    --r0: light-dark(#8e0f1f, #ff5c6c);
+    --r1: light-dark(#ec4647, #eb6263);
+    --r2: light-dark(#2e9e4f, #3fbf65);
+    --r3: light-dark(#f2a600, #d28e05);
+    --r4: light-dark(#f47230, #e76624);
+    --band-outer: light-dark(#cdebd3, #1f4a2b);
+    --band-inner: light-dark(#86cc96, #2f7a45);
+    --median: light-dark(#1f5f32, #9be3ae);
+    /* categorical groups, fixed order */
+    --s1: light-dark(#257de0, #338ced); --s2: light-dark(#f47230, #e76624); --s3: light-dark(#00b894, #00a888);
+    --s4: light-dark(#f2a600, #d28e05); --s5: light-dark(#ee7fac, #e24d8b); --s6: light-dark(#008a17, #0aac23);
+    --s7: light-dark(#6a4ce2, #9887ef); --s8: light-dark(#ec4647, #eb6263);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; line-height: 1.4; }
+  body.drag { outline: 3px dashed var(--accent); outline-offset: -8px; }
+  header, main { max-width: 1400px; margin: 0 auto; padding: .75rem 1rem; }
+  main { padding-top: 0; }
+  h1 { margin: 0; font-size: 1.4rem; }
+  h2 { font-size: 1rem; margin: 1rem 0 .5rem; }
+  .muted { color: var(--muted); font-size: .85rem; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button, select, input, textarea, .file { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .35em .6em; }
+  input[type=number] { width: 5.5em; }
+  button, .file { cursor: pointer; font-weight: 600; }
+  .file:focus-within, button:focus-visible { outline: 2px solid var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
+  .row label { display: inline-flex; gap: .3rem; align-items: center; }
+  #error { color: var(--bad); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  nav { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid var(--line); margin: .5rem 0 1rem; }
+  nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: .5em .9em; }
+  nav button[aria-selected=true] { border-bottom-color: var(--accent); color: var(--accent); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .75rem; margin-bottom: 1rem; }
+  .tiles { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); margin-bottom: 1rem; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .5rem .75rem; }
+  .tile b { display: block; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+  svg text { fill: var(--muted); font-size: 12px; }
+  svg.small text { font-size: 22px; }
+  .tir { display: flex; height: 1rem; border-radius: 4px; overflow: hidden; gap: 2px; min-width: 8rem; }
+  .tir span { min-width: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tr.click { cursor: pointer; } tr.click:hover { background: var(--bg); }
+  .scroll { overflow-x: auto; }
+  .flags { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; }
+  .flags li { border-left: 4px solid var(--r3); padding: .2rem .6rem; }
+  .flags li.serious { border-color: var(--r1); } .flags li.critical { border-color: var(--r0); }
+  .flags .hint { display: block; color: var(--muted); font-size: .85rem; }
+  .legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .85rem; margin-top: .4rem; }
+  .legend i { display: inline-block; width: .8rem; height: .8rem; border-radius: 3px; vertical-align: -1px; margin-right: .3rem; }
+  .multiples { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+  .multiples h3 { font-size: .9rem; margin: 0 0 .25rem; display: flex; justify-content: space-between; gap: .5rem; }
+  #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    padding: .35rem .55rem; font-size: .8rem; box-shadow: 0 4px 14px #0003; z-index: 10; display: none; max-width: 20rem; font-variant-numeric: tabular-nums; }
+  #tip i { display: inline-block; width: .6rem; height: .6rem; border-radius: 2px; margin-right: .3rem; }
+  details > summary { cursor: pointer; }
+  textarea { width: 100%; min-height: 6rem; font-family: ui-monospace, monospace; font-size: .85rem; }
+  .heat { display: grid; grid-template-columns: 7.5rem repeat(24, minmax(0, 1fr)) 2.5rem; gap: 1px; font-size: .75rem; min-width: 34rem; }
+  .heat > div { min-height: 1.1rem; }
+  .heat .lab { cursor: pointer; white-space: nowrap; color: var(--muted); }
+  .heat .lab:hover { color: var(--accent); }
+  .heat .hh { color: var(--muted); text-align: center; }
+  [hidden], #status:empty, #error:empty { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row" style="justify-content: space-between">
+    <h1>Glucose Patterns</h1>
+    <div class="row" style="margin:0">
+      <label class="file">Add CSV export… <input type="file" id="file" accept=".csv,text/csv" multiple hidden></label>
+      <select id="unit" aria-label="Unit"><option value="mg">mg/dL</option><option value="mmol">mmol/L</option></select>
+      <button id="clear">Clear data</button>
+    </div>
+  </div>
+  <p class="muted" style="margin:.25rem 0">LibreView CSV export (EN or SK). Drop files anywhere, they merge with stored data and stay in this browser.
+    Patterns are informative only, not medical advice: dosing decisions belong with your doctor.</p>
+  <p id="status" class="muted"></p>
+  <div id="error"></div>
+</header>
+<main id="app" hidden>
+  <nav role="tablist">
+    <button role="tab" data-view="overview">Overview</button>
+    <button role="tab" data-view="daily">Daily</button>
+    <button role="tab" data-view="calendar">Calendar</button>
+    <button role="tab" data-view="events">Events</button>
+    <button role="tab" data-view="insulin">Insulin &amp; carbs</button>
+    <button role="tab" data-view="settings">Settings</button>
+  </nav>
+  <div class="row" id="filters">
+    <label>From <input type="date" id="from"></label>
+    <label>To <input type="date" id="to"></label>
+    <span class="row" style="margin:0" id="presets">
+      <button data-days="7">7 d</button><button data-days="14">14 d</button><button data-days="30">30 d</button><button data-days="90">90 d</button><button data-days="0">All</button>
+    </span>
+    <label>Group by <select id="split"></select></label>
+    <label>Notes <input type="search" id="q" placeholder="e.g. running, pizza" title="Case and accent insensitive, comma = OR"></label>
+    <span id="qmode" class="muted"></span>
+  </div>
+
+  <section data-view="overview">
+    <div class="tiles" id="tiles"></div>
+    <div class="card"><h2 style="margin-top:0">Patterns</h2><ul class="flags" id="flags"></ul></div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-top:0"><h2 style="margin:0">Glucose profile (AGP)</h2>
+        <label class="muted"><input type="checkbox" id="dots"> Show all readings</label></div>
+      <div id="agp"></div>
+    </div>
+    <div id="compare"></div>
+  </section>
+
+  <section data-view="daily">
+    <div class="row">
+      <button id="prev" aria-label="Previous">◀</button>
+      <input type="date" id="day" aria-label="Day">
+      <button id="next" aria-label="Next">▶</button>
+      <label>Span <select id="span"><option>1</option><option>3</option><option>7</option><option>14</option><option>30</option></select> days</label>
+    </div>
+    <div class="card"><div id="dailyChart"></div>
+      <div class="legend"><span><i style="background:var(--median)"></i>Historic</span><span><i style="background:var(--accent);border-radius:50%"></i>Scan</span>
+        <span>▼ rapid insulin</span><span>▽ long insulin</span><span>■ food</span><span>● note</span></div></div>
+    <div class="card scroll"><table id="dailyEvents"></table></div>
+  </section>
+
+  <section data-view="calendar">
+    <div class="card scroll"><div id="heat"></div>
+      <div class="legend" id="heatLegend"></div>
+      <p class="muted">Hourly mean of the selected days. Click a date to open it in Daily.</p></div>
+  </section>
+
+  <section data-view="events">
+    <div class="row">
+      <label>Event <select id="ek"><option value="n">Notes</option><option value="r">Rapid insulin</option><option value="l">Long insulin</option><option value="f">Food / carbs</option></select></label>
+      <label>Search <input type="search" id="eq" placeholder="note text, comma = OR"></label>
+      <label>Before <input type="number" id="eb" min="0" max="360" step="15"> min</label>
+      <label>After <input type="number" id="ea" min="30" max="720" step="15"> min</label>
+    </div>
+    <div class="card" id="eventSummary"></div>
+    <div class="card"><div id="eventChart"></div></div>
+    <div class="card scroll"><table id="eventTable"></table></div>
+  </section>
+
+  <section data-view="insulin">
+    <div id="insulin"></div>
+  </section>
+
+  <section data-view="settings">
+    <div class="card">
+      <h2 style="margin-top:0">Glucose limits (mg/dL)</h2>
+      <div class="row">
+        <label>Very low &lt; <input type="number" id="lVeryLow"></label>
+        <label>Low &lt; <input type="number" id="lLow"></label>
+        <label>High &gt; <input type="number" id="lHigh"></label>
+        <label>Very high &gt; <input type="number" id="lVeryHigh"></label>
+        <button id="lReset">Defaults</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2 style="margin-top:0">Menstrual cycle</h2>
+      <label class="row">Detect starts from notes matching <input type="text" id="cycleKw" style="flex:1"></label>
+      <p class="muted">Cycle start dates (YYYY-MM-DD, one per line). Edit freely; <span id="cycleSrc"></span></p>
+      <textarea id="cycleStarts" spellcheck="false"></textarea>
+      <div class="row"><button id="cycleReset">Use detected dates</button></div>
+    </div>
+    <div class="card"><h2 style="margin-top:0">Stored data</h2><p id="dataInfo" class="muted"></p></div>
+  </section>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+// Any failure must be visible, registered first so it also catches a module that fails to load.
+function showError(e) {
+  document.getElementById('status').textContent = ''
+  document.getElementById('error').textContent = (e?.stack?.includes(e.message) ? e.stack : `${e?.name ?? 'Error'}: ${e?.message ?? e}\n${e?.stack ?? ''}`).trim()
+}
+addEventListener('error', (e) => showError(e.error ?? e.message ?? `Could not load ${e.target?.src ?? 'a resource'}`), true)
+addEventListener('unhandledrejection', (e) => showError(e.reason))
+</script>
+<script src="vendor/papaparse.min.js"></script>
+<script type="module">
+import * as G from './glucose.js?v=1' // bump when glucose.js changes: a cached old copy breaks the import
+
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const pct = (x) => `${Math.round(x * 100)}%`
+const med = (xs) => G.quantile(xs.filter((x) => x != null).sort((a, b) => a - b), 0.5)
+const TIR = ['Very low', 'Low', 'In range', 'High', 'Very high']
+const SERIES = 8
+
+// ---------- persistent state ----------
+const ls = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem('glucose:' + k)) ?? d } catch { return d } },
+  set: (k, v) => v == null ? localStorage.removeItem('glucose:' + k) : localStorage.setItem('glucose:' + k, JSON.stringify(v)),
+}
+let L = { ...G.DEFAULT_LIMITS, ...ls.get('limits', {}) }
+let unit = ls.get('unit', 'mg')
+let cycleKw = ls.get('cycleKw', 'mens, menštru, perioda, period')
+let cycleOverride = ls.get('cycleStarts', null) // array of ISO dates, or null = detected
+
+const idb = () => new Promise((res, rej) => {
+  const r = indexedDB.open('glucose', 1)
+  r.onupgradeneeded = () => r.result.createObjectStore('kv')
+  r.onsuccess = () => res(r.result)
+  r.onerror = () => rej(r.error)
+})
+async function store(mode, fn) {
+  const db = await idb()
+  return new Promise((res, rej) => {
+    const tx = db.transaction('kv', mode), req = fn(tx.objectStore('kv'))
+    tx.oncomplete = () => res(req.result)
+    tx.onerror = () => rej(tx.error)
+  })
+}
+const loadRecords = () => store('readonly', (s) => s.get('records'))
+const saveRecords = (r) => store('readwrite', (s) => s.put(r, 'records'))
+
+// ---------- URL state ----------
+const params = new URLSearchParams(location.search)
+const P = (k, d) => params.get(k) ?? d
+function setParam(obj) {
+  for (const [k, v] of Object.entries(obj)) v === '' || v == null ? params.delete(k) : params.set(k, v)
+  history.replaceState(null, '', '?' + params)
+  render()
+}
+
+// ---------- data ----------
+let records = [], g = { t: [], v: [] }, firstDay = 0, lastDay = 0, dataDays = new Set()
+function setRecords(r) {
+  records = r
+  g = G.grid(records)
+  dataDays = new Set(g.t.map(G.dayOf))
+  firstDay = G.dayOf(records[0]?.t ?? 0)
+  lastDay = G.dayOf(records.at(-1)?.t ?? 0)
+  $('app').hidden = !records.length
+  const n = (k) => records.filter((r) => r.k === k).length
+  $('dataInfo').textContent = records.length
+    ? `${G.isoDay(firstDay)} – ${G.isoDay(lastDay)}: ${n('h')} historic readings, ${n('s')} scans, ${n('r') + n('l')} insulin, ${n('f')} food, ${n('n')} notes.`
+    : 'No data.'
+  $('status').textContent = records.length ? '' : 'No data yet: add a FreeStyle Libre CSV export.'
+}
+
+async function addFiles(files) {
+  $('error').textContent = ''
+  let added = []
+  for (const f of files) {
+    const res = await new Promise((ok, fail) => Papa.parse(f, { skipEmptyLines: 'greedy', complete: ok, error: fail }))
+    try { added.push(...G.parseRows(res.data).records) } catch (e) { $('error').textContent = `${f.name}: ${e.message}`; return }
+  }
+  const before = records.length
+  const merged = G.merge(records, added)
+  await saveRecords(merged)
+  setRecords(merged)
+  $('status').textContent = `Added ${merged.length - before} new records (${merged.length} total).`
+  render()
+}
+
+// ---------- selection ----------
+const fmt = (v) => v == null ? '–' : unit === 'mmol' ? (v / 18.016).toFixed(1) : Math.round(v)
+const unitLabel = () => unit === 'mmol' ? 'mmol/L' : 'mg/dL'
+const delta = (v) => v == null ? '–' : (v >= 0 ? '+' : '') + (unit === 'mmol' ? (v / 18.016).toFixed(1) : Math.round(v))
+
+function cycleStarts() {
+  return cycleOverride ? cycleOverride.map(G.dayFromIso).filter(Number.isFinite).sort((a, b) => a - b) : G.detectCycles(records, cycleKw)
+}
+function selection() {
+  const from = params.get('from') ? G.dayFromIso(params.get('from')) : Math.max(firstDay, lastDay - 13) // AGP standard: last 14 days
+  const to = params.get('to') ? G.dayFromIso(params.get('to')) : lastDay
+  const split = P('split', 'none')
+  const m = G.matcher(P('q', ''))
+  const noteDays = new Set(m ? records.filter((r) => r.k === 'n' && m(r.s)).map((r) => G.dayOf(r.t)) : [])
+  let days = [...dataDays].filter((d) => d >= from && d <= to).sort((a, b) => a - b)
+  if (m && split !== 'note') days = days.filter((d) => noteDays.has(d))
+  return { from, to, split, days, noteDays, starts: cycleStarts(), m }
+}
+function pointsOf(days) {
+  const set = new Set(days), out = []
+  for (let i = 0; i < g.t.length; i++) if (set.has(G.dayOf(g.t[i]))) out.push([g.t[i], g.v[i]])
+  return out
+}
+
+// ---------- tooltip ----------
+const tip = $('tip')
+function showTip(e, html) {
+  tip.innerHTML = html
+  tip.style.display = 'block'
+  const r = tip.getBoundingClientRect()
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - r.width - 8) + 'px'
+  tip.style.top = Math.max(8, e.clientY - r.height - 12) + 'px'
+}
+const hideTip = () => { tip.style.display = 'none' }
+
+// ---------- SVG helpers ----------
+const W = 1000
+function frame({ h = 300, yMax, x0, x1, padR = 16, xTicks }) {
+  const pl = 44, pt = 10, pb = 26
+  const x = (m) => pl + ((m - x0) / (x1 - x0)) * (W - pl - padR)
+  const y = (v) => pt + (1 - Math.min(v, yMax) / yMax) * (h - pt - pb)
+  const lim = [[L.veryLow, 'dash'], [L.low, ''], [L.high, ''], [L.veryHigh, 'dash']]
+  let s = `<rect x="${pl}" y="${y(L.high)}" width="${W - pl - padR}" height="${y(L.low) - y(L.high)}" fill="var(--r2)" opacity=".07"/>`
+  for (const [t, label] of xTicks) s += `<line x1="${x(t)}" x2="${x(t)}" y1="${pt}" y2="${h - pb}" stroke="var(--grid)"/><text x="${x(t)}" y="${h - 8}" text-anchor="middle">${label}</text>`
+  for (const [v, d] of lim) s += `<line x1="${pl}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="${d ? 'var(--muted)' : 'var(--r2)'}" stroke-width="${d ? 1 : 1.5}" ${d ? 'stroke-dasharray="4 4" opacity=".6"' : ''}/><text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`
+  s += `<text x="${pl - 6}" y="${y(0) + 4}" text-anchor="end">0</text><text x="4" y="${pt + 4}">${unitLabel()}</text>`
+  return { x, y, h, pl, pt, pb, padR, s }
+}
+const hourTicks = (x0, x1, every) => { const out = []; for (let t = Math.ceil(x0 / every) * every; t <= x1; t += every) out.push(t); return out }
+const svg = (f, body, overlay = '', cls = '') => `<svg class="${cls}" viewBox="0 0 ${W} ${f.h}" role="img">${f.s}${body}<rect class="hit" x="${f.pl}" y="0" width="${W - f.pl - f.padR}" height="${f.h}" fill="transparent"/>${overlay}</svg>`
+const line = (pts) => pts.map(([a, b], i) => `${i ? 'L' : 'M'}${a.toFixed(1)} ${b.toFixed(1)}`).join('')
+const area = (top, bottom) => line(top) + line([...bottom].reverse()).replace('M', 'L') + 'Z'
+function svgX(el, e) { const r = el.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * W }
+function hover(container, fn) {
+  const el = container.querySelector('svg')
+  el.onpointermove = (e) => { const h = fn(svgX(el, e)); h ? showTip(e, h) : hideTip() }
+  el.onpointerleave = hideTip
+}
+
+// ---------- AGP ----------
+const BIN = 15
+function agpChart(groups, { h = 300, dots = null, small = false } = {}) {
+  const profiles = groups.map((gr) => G.agp(gr.points, BIN))
+  const yMax = Math.max(300, Math.ceil(Math.max(...profiles.flat().map((p) => p[4] ?? 0)) / 50) * 50)
+  const single = groups.length === 1
+  const f = frame({ h, yMax, x0: 0, x1: 1440, padR: single && !small ? 44 : 12, xTicks: hourTicks(0, 1440, small ? 360 : 180).map((t) => [t, G.fmtTime(t % 1440)]) })
+  // bin centers plus wrap-around endpoints so the day closes at 00:00 and 24:00
+  const at = (p, j) => {
+    const xs = p.map((b, i) => [(i + 0.5) * BIN, b[j]]).filter((q) => q[1] != null)
+    if (!xs.length) return []
+    const edge = (xs[0][1] + xs.at(-1)[1]) / 2
+    return [[0, edge], ...xs, [1440, edge]].map(([m, v]) => [f.x(m), f.y(v)])
+  }
+  let body = ''
+  if (dots) {
+    const byBucket = ['', '', '', '', '']
+    for (const [t, v] of dots) {
+      const b = v < L.veryLow ? 0 : v < L.low ? 1 : v <= L.high ? 2 : v <= L.veryHigh ? 3 : 4
+      byBucket[b] += `M${f.x(((t % 1440) + 1440) % 1440).toFixed(1)} ${f.y(v).toFixed(1)}h0`
+    }
+    body += byBucket.map((d, i) => `<path d="${d}" stroke="var(--r${i})" stroke-width="2.5" stroke-linecap="round" opacity=".35"/>`).join('')
+  }
+  profiles.forEach((p, gi) => {
+    const c = single ? null : `var(--s${(gi % SERIES) + 1})`
+    if (single) {
+      body += `<path d="${area(at(p, 4), at(p, 0))}" fill="var(--band-outer)" opacity="${dots ? .5 : 1}"/><path d="${area(at(p, 3), at(p, 1))}" fill="var(--band-inner)" opacity="${dots ? .6 : 1}"/>`
+      body += `<path d="${line(at(p, 2))}" fill="none" stroke="var(--median)" stroke-width="2.5"/>`
+      if (!small) {
+        const last = p.at(-1), ys = []
+        for (const j of [0, 1, 2, 3, 4]) if (last[j] != null) ys.push(Math.min(f.y(last[j]) + 4, (ys.at(-1) ?? Infinity) - 13)) // bottom-up, 13px apart
+        ys.forEach((yy, j) => (body += `<text x="${W - 40}" y="${yy}" ${j === 2 ? 'style="fill:var(--text);font-weight:600"' : ''}>${['5', '25', '50', '75', '95'][j]}%</text>`))
+      }
+    } else {
+      body += `<path d="${area(at(p, 3), at(p, 1))}" fill="${c}" opacity=".12"/><path d="${line(at(p, 2))}" fill="none" stroke="${c}" stroke-width="2"/>`
+    }
+  })
+  const overlay = `<line class="cross" y1="${f.pt}" y2="${f.h - f.pb}" stroke="var(--text)" opacity="0"/>`
+  const html = svg(f, body, overlay, small ? 'small' : '')
+  const bind = (el) => hover(el, (sx) => {
+    const m = ((sx - f.pl) / (W - f.pl - f.padR)) * 1440
+    const cross = el.querySelector('.cross')
+    if (m < 0 || m > 1440) { cross.setAttribute('opacity', 0); return null }
+    cross.setAttribute('x1', sx); cross.setAttribute('x2', sx); cross.setAttribute('opacity', .4)
+    const i = Math.min(profiles[0].length - 1, Math.floor(m / BIN))
+    const rows = profiles.map((p, gi) => {
+      const b = p[i]
+      if (b[2] == null) return ''
+      return single
+        ? `median <b>${fmt(b[2])}</b><br>25–75%: ${fmt(b[1])}–${fmt(b[3])}<br>5–95%: ${fmt(b[0])}–${fmt(b[4])}`
+        : `<div><i style="background:var(--s${(gi % SERIES) + 1})"></i>${esc(groups[gi].label)}: <b>${fmt(b[2])}</b> (${fmt(b[1])}–${fmt(b[3])})</div>`
+    }).join('')
+    return `<b>${G.fmtTime(i * BIN)}–${G.fmtTime((i + 1) * BIN % 1440)}</b> ${unitLabel()}<br>${rows}`
+  })
+  return { html, bind }
+}
+
+function tirBar(tir) {
+  return `<div class="tir" role="img" aria-label="${TIR.map((n, i) => `${n} ${pct(tir[i])}`).join(', ')}">${tir.map((x, i) => x > 0 ? `<span style="flex:${x};background:var(--r${i})" title="${TIR[i]} ${pct(x)}"></span>` : '').join('')}</div>`
+}
+
+// ---------- views ----------
+function renderOverview(sel) {
+  const pts = pointsOf(sel.days)
+  const s = G.stats(pts.map((p) => p[1]), L)
+  if (!s) { $('tiles').innerHTML = '<p class="muted">No glucose data in the selected days.</p>'; $('agp').innerHTML = $('flags').innerHTML = $('compare').innerHTML = ''; return }
+  const coverage = s.n / (sel.days.length * 288)
+  const tile = (label, value, sub = '') => `<div class="tile"><span class="muted">${label}</span><b>${value}</b><span class="muted">${sub}</span></div>`
+  $('tiles').innerHTML = tile('Days', sel.days.length, `${pct(coverage)} sensor coverage`) +
+    tile('Average', fmt(s.mean), unitLabel()) + tile('GMI', s.gmi.toFixed(1) + '%', 'estimated A1c') +
+    tile('Variability (CV)', s.cv.toFixed(0) + '%', 'target ≤ 36%') +
+    `<div class="tile" style="grid-column: span 2"><span class="muted">Time in range ${L.low}–${L.high}</span><b>${pct(s.tir[2])}</b>${tirBar(s.tir)}
+      <span class="muted">${TIR.map((n, i) => `${n} ${pct(s.tir[i])}`).join(' · ')}</span></div>`
+  const flags = G.patterns(pts, L)
+  $('flags').innerHTML = flags.length ? flags.map((f) => `<li class="${f.level}">${esc(f.text)}${f.hint ? `<span class="hint">${esc(f.hint)}</span>` : ''}</li>`).join('')
+    : '<li style="border-color:var(--r2)">No recurring patterns found in the selected days.</li>'
+  const a = agpChart([{ label: 'All', points: pts }], { dots: $('dots').checked ? pts : null })
+  $('agp').innerHTML = a.html; a.bind($('agp'))
+
+  if (sel.split === 'none') { $('compare').innerHTML = ''; return }
+  const groups = G.groupPoints(g, sel.days, sel.split, sel)
+  const rows = groups.map((gr, i) => {
+    const st = G.stats(gr.points.map((p) => p[1]), L)
+    return `<tr><td>${groups.length <= SERIES ? `<i style="display:inline-block;width:.8rem;height:.8rem;border-radius:3px;background:var(--s${i + 1})"></i> ` : ''}${esc(gr.label)}</td>
+      <td>${gr.days.size}</td><td>${fmt(st.mean)}</td><td>${st.gmi.toFixed(1)}%</td><td>${st.cv.toFixed(0)}%</td><td>${pct(st.tir[0] + st.tir[1])}</td><td>${pct(st.tir[2])}</td><td>${pct(st.tir[3] + st.tir[4])}</td><td style="min-width:10rem">${tirBar(st.tir)}</td></tr>`
+  }).join('')
+  let html = `<div class="card scroll"><h2 style="margin-top:0">By ${esc(G.SPLITS[sel.split].toLowerCase())}</h2>
+    <table><thead><tr><th>Group</th><th>Days</th><th>Average</th><th>GMI</th><th>CV</th><th>Below</th><th>In range</th><th>Above</th><th>Time in ranges</th></tr></thead><tbody>${rows}</tbody></table></div>`
+  let cmp = null
+  if (groups.length > 1 && groups.length <= SERIES) {
+    cmp = agpChart(groups)
+    html += `<div class="card"><h2 style="margin-top:0">Median and 25–75% compared</h2><div id="cmpChart">${cmp.html}</div>
+      <div class="legend">${groups.map((gr, i) => `<span><i style="background:var(--s${i + 1})"></i>${esc(gr.label)}</span>`).join('')}</div></div>`
+  } else if (groups.length > SERIES) html += `<p class="muted">${groups.length} groups: too many to overlay, compare the profiles below.</p>`
+  const smalls = groups.slice(0, 60).map((gr) => agpChart([gr], { h: 500, small: true }))
+  html += `<div class="multiples">${groups.slice(0, 60).map((gr, i) => {
+    const st = G.stats(gr.points.map((p) => p[1]), L)
+    return `<div class="card" style="margin:0"><h3><span>${esc(gr.label)}</span><span class="muted">${pct(st.tir[2])} in range</span></h3><div class="sm" data-i="${i}">${smalls[i].html}</div></div>`
+  }).join('')}</div>`
+  $('compare').innerHTML = html
+  if (cmp) cmp.bind($('cmpChart'))
+  document.querySelectorAll('#compare .sm').forEach((el) => smalls[el.dataset.i].bind(el))
+}
+
+const eventLabel = (r) => r.k === 'n' ? r.s : r.k === 'r' ? `${r.v} u rapid insulin` : r.k === 'l' ? `${r.v} u long insulin` : r.v != null ? `${r.v} g carbs` : 'Food'
+const KIND = { n: 'Note', r: 'Rapid', l: 'Long', f: 'Food' }
+
+function renderDaily(sel) {
+  const span = +P('span', 1)
+  const day = params.get('day') ? G.dayFromIso(params.get('day')) : sel.to
+  $('day').value = G.isoDay(day); $('span').value = span
+  const t0 = day * 1440, t1 = t0 + span * 1440
+  const rs = records.filter((r) => r.t >= t0 && r.t < t1)
+  const reads = rs.filter((r) => r.k === 'h' || r.k === 's')
+  const yMax = Math.max(300, Math.ceil(Math.max(0, ...reads.map((r) => r.v)) / 50) * 50)
+  const every = span === 1 ? 180 : span <= 3 ? 360 : span <= 14 ? 1440 : 1440 * 7
+  const f = frame({ h: 320, yMax, x0: t0, x1: t1, xTicks: hourTicks(t0, t1, every).map((t) => [t, span === 1 || t % 1440 ? G.fmtTime(t) : G.isoDay(G.dayOf(t)).slice(5)]) })
+  let path = '', prev = null
+  for (const r of reads) {
+    path += `${prev && r.t - prev.t <= G.MAX_GAP ? 'L' : 'M'}${f.x(r.t).toFixed(1)} ${f.y(r.v).toFixed(1)}`
+    prev = r
+  }
+  let body = `<path d="${path}" fill="none" stroke="var(--median)" stroke-width="2" stroke-linejoin="round"/>`
+  if (span <= 14) body += reads.filter((r) => r.k === 's').map((r) => `<circle cx="${f.x(r.t)}" cy="${f.y(r.v)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>`).join('')
+  const sym = { r: '▼', l: '▽', f: '■', n: '●' }
+  const evs = rs.filter((r) => 'rlfn'.includes(r.k))
+  body += evs.map((r) => `<text x="${f.x(r.t)}" y="${f.pt + 10 + 'rlfn'.indexOf(r.k) * 13}" text-anchor="middle" style="fill:var(--text)">${sym[r.k]}</text>`).join('')
+  $('dailyChart').innerHTML = svg(f, body, `<line class="cross" y1="${f.pt}" y2="${f.h - f.pb}" stroke="var(--text)" opacity="0"/>`)
+  hover($('dailyChart'), (sx) => {
+    const t = t0 + ((sx - f.pl) / (W - f.pl - f.padR)) * (t1 - t0)
+    const cross = $('dailyChart').querySelector('.cross')
+    if (t < t0 || t > t1 || !reads.length) { cross.setAttribute('opacity', 0); return null }
+    const near = reads.reduce((a, r) => Math.abs(r.t - t) < Math.abs(a.t - t) ? r : a)
+    if (Math.abs(near.t - t) > 30) { cross.setAttribute('opacity', 0); return null }
+    cross.setAttribute('x1', f.x(near.t)); cross.setAttribute('x2', f.x(near.t)); cross.setAttribute('opacity', .4)
+    const close = evs.filter((r) => Math.abs(r.t - near.t) <= 20 * span)
+    return `<b>${G.isoDay(G.dayOf(near.t))} ${G.fmtTime(near.t)}</b><br>${fmt(near.v)} ${unitLabel()} (${near.k === 's' ? 'scan' : 'historic'})${close.map((r) => `<br>${G.fmtTime(r.t)} ${KIND[r.k]}: ${esc(eventLabel(r))}`).join('')}`
+  })
+  $('dailyEvents').innerHTML = evs.length
+    ? `<thead><tr><th>Time</th><th>Type</th><th>Event</th><th>Glucose</th></tr></thead><tbody>${evs.map((r) => {
+      const i = G.lowerBound(g.t, Math.round(r.t / G.STEP) * G.STEP)
+      return `<tr><td>${span > 1 ? G.isoDay(G.dayOf(r.t)) + ' ' : ''}${G.fmtTime(r.t)}</td><td>${KIND[r.k]}</td><td>${esc(eventLabel(r))}</td><td>${g.t[i] - r.t <= G.STEP ? fmt(g.v[i]) : '–'}</td></tr>`
+    }).join('')}</tbody>` : '<tr><td class="muted">No notes, insulin or food in this span.</td></tr>'
+}
+
+const heatStops = () => [[L.veryLow, 0], [L.low, 1], [Math.max(L.low + 10, 100), 2], [L.high, 3], [L.veryHigh, 4]]
+function heatColor(v) {
+  if (v == null) return 'transparent'
+  const st = heatStops()
+  if (v <= st[0][0]) return 'var(--r0)'
+  for (let i = 1; i < st.length; i++) if (v <= st[i][0]) {
+    const k = Math.round(((v - st[i - 1][0]) / (st[i][0] - st[i - 1][0])) * 100)
+    return `color-mix(in oklab, var(--r${st[i][1]}) ${k}%, var(--r${st[i - 1][1]}))`
+  }
+  return 'var(--r4)'
+}
+function renderCalendar(sel) {
+  const set = new Set(sel.days)
+  const cells = new Map()
+  for (let i = 0; i < g.t.length; i++) {
+    const d = G.dayOf(g.t[i])
+    if (!set.has(d)) continue
+    const c = cells.get(d) ?? cells.set(d, Array.from({ length: 24 }, () => [0, 0])).get(d)
+    const h = Math.floor((g.t[i] % 1440) / 60)
+    c[h][0] += g.v[i]; c[h][1]++
+  }
+  const notes = new Map()
+  for (const r of records) if ('rlfn'.includes(r.k) && set.has(G.dayOf(r.t))) notes.set(G.dayOf(r.t), (notes.get(G.dayOf(r.t)) ?? 0) + 1)
+  const dows = ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed']
+  let html = `<div class="heat"><div></div>${Array.from({ length: 24 }, (_, h) => `<div class="hh">${h % 3 ? '' : h}</div>`).join('')}<div class="hh" title="Notes, insulin and food entries">ev.</div>`
+  for (const d of sel.days) {
+    const c = cells.get(d) ?? []
+    html += `<div class="lab" data-day="${G.isoDay(d)}">${dows[((d % 7) + 7) % 7]} ${G.isoDay(d)}</div>` +
+      c.map(([s, n], h) => { const v = n ? s / n : null; return `<div style="background:${heatColor(v)}" data-tip="${G.isoDay(d)} ${String(h).padStart(2, '0')}:00 · ${v == null ? 'no data' : fmt(v) + ' ' + unitLabel()}"></div>` }).join('') +
+      `<div class="hh">${notes.get(d) ?? ''}</div>`
+  }
+  $('heat').innerHTML = html + '</div>'
+  $('heatLegend').innerHTML = `<span>${heatStops().map(([v]) => `<span style="display:inline-block;width:4.5rem"><i style="background:${heatColor(v)}"></i>${fmt(v)}</span>`).join('')} ${unitLabel()}</span>`
+}
+
+function renderEvents(sel) {
+  const kind = P('ek', 'n'), before = +P('eb', 60), after = +P('ea', 240)
+  $('ek').value = kind; $('eq').value = P('eq', ''); $('eb').value = before; $('ea').value = after
+  const m = G.matcher(P('eq', ''))
+  const set = new Set(sel.days)
+  const evs = records.filter((r) => r.k === kind && set.has(G.dayOf(r.t)) && (kind !== 'n' || !m || m(r.s)))
+  const wins = G.windows(g, evs, before, after).filter((w) => w.vals.some((v) => v != null))
+  if (!wins.length) {
+    $('eventSummary').innerHTML = `<p class="muted" style="margin:0">No ${KIND[kind].toLowerCase()} events with glucose data in the selected days${m ? ' matching the search' : ''}.</p>`
+    $('eventChart').innerHTML = $('eventTable').innerHTML = ''
+    return
+  }
+  const curve = G.medianCurve(wins)
+  const rise = med(wins.map((w) => w.rise)), peakAt = med(wins.map((w) => w.peakAt)), peak = med(wins.map((w) => w.peak))
+  const end = wins.map((w) => w.vals.at(-1)).filter((v) => v != null)
+  const endIn = end.filter((v) => v >= L.low && v <= L.high).length
+  const lows = wins.filter((w) => w.vals.slice(before / G.STEP).some((v) => v != null && v < L.low)).length
+  let hint = ''
+  if (peak > L.high) hint = `Median peak above ${fmt(L.high)}: pre-bolus timing or meal dose for this kind of event is a common question to bring to your doctor.`
+  if (lows / wins.length >= 0.25) hint = `${lows} of ${wins.length} events were followed by a low: a common question for your doctor is dose size or extra carbs for this kind of event.`
+  $('eventSummary').innerHTML = `<div class="tiles" style="margin:0">
+    <div class="tile"><span class="muted">Events</span><b>${wins.length}</b></div>
+    <div class="tile"><span class="muted">Median rise</span><b>${delta(rise)}</b><span class="muted">${unitLabel()}</span></div>
+    <div class="tile"><span class="muted">Median peak</span><b>${fmt(peak)}</b><span class="muted">at ${peakAt == null ? '–' : (peakAt / 60).toFixed(1) + ' h'}</span></div>
+    <div class="tile"><span class="muted">In range at +${after / 60} h</span><b>${end.length ? pct(endIn / end.length) : '–'}</b></div>
+    <div class="tile"><span class="muted">Followed by a low</span><b>${pct(lows / wins.length)}</b></div></div>
+    ${hint ? `<p class="muted" style="margin:.5rem 0 0">${esc(hint)}</p>` : ''}`
+  const yMax = Math.max(300, Math.ceil(Math.max(...wins.flatMap((w) => w.vals.filter((v) => v != null))) / 50) * 50)
+  const f = frame({ h: 320, yMax, x0: -before, x1: after, xTicks: hourTicks(-before, after, after + before > 360 ? 120 : 60).map((t) => [t, t ? `${t > 0 ? '+' : ''}${t / 60} h` : 'event']) })
+  const pathOf = (vals) => { let d = '', pen = false; vals.forEach((v, j) => { if (v == null) { pen = false; return } d += `${pen ? 'L' : 'M'}${f.x(j * G.STEP - before).toFixed(1)} ${f.y(v).toFixed(1)}`; pen = true }); return d }
+  const body = wins.map((w, i) => `<path data-i="${i}" d="${pathOf(w.vals)}" fill="none" stroke="var(--s1)" stroke-width="1.2" opacity="${Math.max(.12, Math.min(.5, 6 / wins.length))}"/>`).join('') +
+    `<line x1="${f.x(0)}" x2="${f.x(0)}" y1="${f.pt}" y2="${f.h - f.pb}" stroke="var(--text)" stroke-dasharray="3 3"/>` +
+    `<path d="${pathOf(curve)}" fill="none" stroke="var(--text)" stroke-width="3"/>`
+  $('eventChart').innerHTML = svg(f, body) + `<div class="legend"><span><i style="background:var(--text)"></i>Median</span><span><i style="background:var(--s1);opacity:.5"></i>Each event</span></div>`
+  hover($('eventChart'), (sx) => {
+    const j = Math.round(((((sx - f.pl) / (W - f.pl - f.padR)) * (after + before))) / G.STEP)
+    if (j < 0 || j >= curve.length) return null
+    const off = j * G.STEP - before
+    return `<b>${off >= 0 ? '+' : ''}${off} min</b><br>median ${fmt(curve[j])} ${unitLabel()}`
+  })
+  $('eventTable').innerHTML = `<thead><tr><th>When</th><th>Event</th><th>At event</th><th>Peak</th><th>Rise</th><th>Peak at</th><th>+${after / 60} h</th></tr></thead><tbody>${
+    wins.slice().reverse().map((w) => `<tr class="click" data-day="${G.isoDay(G.dayOf(w.event.t))}"><td>${G.isoDay(G.dayOf(w.event.t))} ${G.fmtTime(w.event.t)}</td><td>${esc(eventLabel(w.event))}</td>
+      <td>${fmt(w.base)}</td><td>${fmt(w.peak)}</td><td>${delta(w.rise)}</td><td>${w.peakAt == null ? '–' : w.peakAt + ' min'}</td><td>${fmt(w.vals.at(-1))}</td></tr>`).join('')}</tbody>`
+}
+
+function renderInsulin(sel) {
+  const set = new Set(sel.days)
+  const rs = records.filter((r) => (r.k === 'r' || r.k === 'l' || r.k === 'f') && set.has(G.dayOf(r.t)))
+  const ins = rs.filter((r) => r.k !== 'f' && r.v > 0)
+  if (!ins.length && !rs.length) { $('insulin').innerHTML = '<div class="card muted">No insulin or carb records in the selected days. Log them in the LibreLink app to see dose patterns here.</div>'; return }
+  let html = ''
+  const totals = new Map()
+  for (const r of rs) { const d = G.dayOf(r.t), x = totals.get(d) ?? totals.set(d, { r: 0, l: 0, f: 0 }).get(d); x[r.k] += r.v ?? 0 }
+  const days = [...totals.keys()].sort((a, b) => a - b)
+  const tile = (label, v, sub) => `<div class="tile"><span class="muted">${label}</span><b>${v}</b><span class="muted">${sub}</span></div>`
+  const md = (k) => med(days.map((d) => totals.get(d)[k]).filter((x) => x > 0))
+  html += `<div class="tiles">${tile('Rapid / day', md('r')?.toFixed(1) ?? '–', 'median units')}${tile('Long / day', md('l')?.toFixed(1) ?? '–', 'median units')}${tile('Carbs / day', md('f')?.toFixed(0) ?? '–', 'median grams')}</div>`
+  if (ins.length) {
+    const yMax = Math.ceil(Math.max(...ins.map((r) => r.v)) / 5) * 5 || 5
+    const pl = 44, h = 240, x = (m) => pl + (m / 1440) * (W - pl - 16), y = (v) => 10 + (1 - v / yMax) * (h - 36)
+    let s = hourTicks(0, 1440, 180).map((t) => `<line x1="${x(t)}" x2="${x(t)}" y1="10" y2="${h - 26}" stroke="var(--grid)"/><text x="${x(t)}" y="${h - 8}" text-anchor="middle">${G.fmtTime(t % 1440)}</text>`).join('')
+    s += [0, yMax / 2, yMax].map((v) => `<text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('') + '<text x="4" y="14">units</text>'
+    s += ins.map((r) => `<circle cx="${x(r.t % 1440)}" cy="${y(r.v)}" r="5" fill="var(--s${r.k === 'r' ? 1 : 7})" stroke="var(--surface)" stroke-width="2"><title>${G.isoDay(G.dayOf(r.t))} ${G.fmtTime(r.t)}: ${r.v} u ${r.k === 'r' ? 'rapid' : 'long'}</title></circle>`).join('')
+    html += `<div class="card"><h2 style="margin-top:0">Doses by time of day</h2><svg viewBox="0 0 ${W} ${h}" role="img">${s}</svg>
+      <div class="legend"><span><i style="background:var(--s1)"></i>Rapid</span><span><i style="background:var(--s7)"></i>Long</span></div></div>`
+  }
+  html += `<div class="card scroll"><h2 style="margin-top:0">Daily totals</h2><table><thead><tr><th>Day</th><th>Rapid (u)</th><th>Long (u)</th><th>Carbs (g)</th></tr></thead><tbody>${
+    days.slice().reverse().map((d) => { const x = totals.get(d); return `<tr class="click" data-day="${G.isoDay(d)}"><td>${G.isoDay(d)}</td><td>${x.r || ''}</td><td>${x.l || ''}</td><td>${x.f || ''}</td></tr>` }).join('')}</tbody></table></div>`
+  const ratios = G.carbRatios(rs, g, L)
+  if (ratios.length) {
+    const good = ratios.filter((r) => r.inRange)
+    html += `<div class="card scroll"><h2 style="margin-top:0">Observed carb ratios</h2>
+      <p>${good.length ? `Meals that were in range 3 h later had a median of <b>1 u per ${med(good.map((r) => r.ratio)).toFixed(0)} g</b> carbs (${good.length} of ${ratios.length} meals).` : `None of the ${ratios.length} meals with insulin were in range 3 h later.`}</p>
+      <p class="muted">What happened in your own data, not a recommended ratio. Bring it to your doctor if it differs from your prescribed ratio.</p>
+      <table><thead><tr><th>When</th><th>Carbs</th><th>Rapid</th><th>g per u</th><th>+3 h</th></tr></thead><tbody>${ratios.slice().reverse().map((r) =>
+        `<tr class="click" data-day="${G.isoDay(G.dayOf(r.t))}"><td>${G.isoDay(G.dayOf(r.t))} ${G.fmtTime(r.t)}</td><td>${r.carbs} g</td><td>${r.dose} u</td><td>${r.ratio.toFixed(1)}</td><td style="color:${r.inRange ? 'inherit' : 'var(--bad)'}">${fmt(r.after)}</td></tr>`).join('')}</tbody></table></div>`
+  }
+  $('insulin').innerHTML = html
+}
+
+function renderSettings() {
+  for (const k of ['veryLow', 'low', 'high', 'veryHigh']) $('l' + k[0].toUpperCase() + k.slice(1)).value = L[k]
+  $('cycleKw').value = cycleKw
+  $('cycleStarts').value = cycleStarts().map(G.isoDay).join('\n')
+  $('cycleSrc').textContent = cycleOverride ? 'showing your edited list.' : 'showing dates detected from notes.'
+}
+
+function render() {
+  if (!records.length) return
+  const view = P('v', 'overview')
+  document.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-selected', b.dataset.view === view))
+  document.querySelectorAll('main > section').forEach((s) => (s.hidden = s.dataset.view !== view))
+  const sel = selection()
+  $('from').value = G.isoDay(sel.from); $('to').value = G.isoDay(sel.to)
+  $('from').min = $('to').min = G.isoDay(firstDay); $('from').max = $('to').max = G.isoDay(lastDay)
+  $('split').value = sel.split; $('q').value = P('q', '')
+  $('qmode').textContent = sel.m ? (sel.split === 'note' ? 'splits days by match' : `only ${sel.days.length} days with a match`) : ''
+  if (sel.split === 'cycle' && !sel.starts.length) $('qmode').textContent = 'No cycle starts: add keywords or dates in Settings.'
+  hideTip()
+  ;({ overview: renderOverview, daily: renderDaily, calendar: renderCalendar, events: renderEvents, insulin: renderInsulin, settings: renderSettings })[view](sel)
+}
+
+// ---------- wiring ----------
+$('split').innerHTML = Object.entries(G.SPLITS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')
+$('unit').value = unit
+$('unit').onchange = () => { unit = $('unit').value; ls.set('unit', unit); render() }
+$('file').onchange = (e) => { addFiles([...e.target.files]).catch(showError); e.target.value = '' }
+addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drag') })
+addEventListener('dragleave', () => document.body.classList.remove('drag'))
+addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.remove('drag'); addFiles([...e.dataTransfer.files]).catch(showError) })
+$('clear').onclick = async () => {
+  if (!confirm('Delete all stored glucose data from this browser? Settings are kept.')) return
+  await store('readwrite', (s) => s.delete('records'))
+  setRecords([])
+}
+document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => setParam({ v: b.dataset.view })))
+$('from').onchange = () => setParam({ from: $('from').value })
+$('to').onchange = () => setParam({ to: $('to').value })
+$('presets').onclick = (e) => {
+  const n = +e.target.dataset.days
+  if (Number.isNaN(n)) return
+  setParam({ from: G.isoDay(n ? Math.max(firstDay, lastDay - n + 1) : firstDay), to: G.isoDay(lastDay) })
+}
+$('split').onchange = () => setParam({ split: $('split').value === 'none' ? '' : $('split').value })
+$('q').onchange = () => setParam({ q: $('q').value.trim() })
+$('dots').onchange = render
+const toDaily = (day) => setParam({ v: 'daily', day })
+$('heat').onclick = (e) => e.target.dataset.day && toDaily(e.target.dataset.day)
+$('heat').onpointermove = (e) => e.target.dataset.tip ? showTip(e, esc(e.target.dataset.tip)) : hideTip()
+$('heat').onpointerleave = hideTip
+for (const id of ['eventTable', 'insulin']) $(id).onclick = (e) => { const tr = e.target.closest('tr[data-day]'); if (tr) toDaily(tr.dataset.day) }
+$('day').onchange = () => setParam({ day: $('day').value })
+$('span').onchange = () => setParam({ span: $('span').value === '1' ? '' : $('span').value })
+const shift = (dir) => setParam({ day: G.isoDay(G.dayFromIso($('day').value) + dir * +$('span').value) })
+$('prev').onclick = () => shift(-1)
+$('next').onclick = () => shift(1)
+$('ek').onchange = () => setParam({ ek: $('ek').value })
+$('eq').onchange = () => setParam({ eq: $('eq').value.trim() })
+$('eb').onchange = () => setParam({ eb: Math.max(0, Math.round(+$('eb').value / 5) * 5) })
+$('ea').onchange = () => setParam({ ea: Math.max(30, Math.round(+$('ea').value / 5) * 5) })
+for (const k of ['veryLow', 'low', 'high', 'veryHigh']) $('l' + k[0].toUpperCase() + k.slice(1)).onchange = (e) => {
+  const v = +e.target.value
+  if (v > 0) { L = { ...L, [k]: v }; ls.set('limits', L) }
+  render()
+}
+$('lReset').onclick = () => { L = { ...G.DEFAULT_LIMITS }; ls.set('limits', null); render() }
+$('cycleKw').onchange = () => { cycleKw = $('cycleKw').value; ls.set('cycleKw', cycleKw); render() }
+$('cycleStarts').onchange = () => {
+  cycleOverride = $('cycleStarts').value.split(/\s+/).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s))
+  ls.set('cycleStarts', cycleOverride); render()
+}
+$('cycleReset').onclick = () => { cycleOverride = null; ls.set('cycleStarts', null); render() }
+
+setRecords((await loadRecords()) ?? [])
+render()
+</script>
+</body>
+</html>

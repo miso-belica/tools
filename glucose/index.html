@@ -205,6 +205,7 @@ import * as G from './glucose.js?v=1' // bump when glucose.js changes: a cached 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const pct = (x) => `${Math.round(x * 100)}%`
+const max = (xs, d = 0) => xs.reduce((a, b) => (b > a ? b : a), d) // not Math.max(...xs): large exports overflow the call stack
 const med = (xs) => G.quantile(xs.filter((x) => x != null).sort((a, b) => a - b), 0.5)
 const TIR = ['Very low', 'Low', 'In range', 'High', 'Very high']
 const SERIES = 8
@@ -266,7 +267,7 @@ async function addFiles(files) {
   let added = []
   for (const f of files) {
     const res = await new Promise((ok, fail) => Papa.parse(f, { skipEmptyLines: 'greedy', complete: ok, error: fail }))
-    try { added.push(...G.parseRows(res.data).records) } catch (e) { $('error').textContent = `${f.name}: ${e.message}`; return }
+    try { added = added.concat(G.parseRows(res.data).records) } catch (e) { $('error').textContent = `${f.name}: ${e.message}`; return }
   }
   const before = records.length
   const merged = G.merge(records, added)
@@ -339,7 +340,7 @@ function hover(container, fn) {
 const BIN = 15
 function agpChart(groups, { h = 300, dots = null, small = false } = {}) {
   const profiles = groups.map((gr) => G.agp(gr.points, BIN))
-  const yMax = Math.max(300, Math.ceil(Math.max(...profiles.flat().map((p) => p[4] ?? 0)) / 50) * 50)
+  const yMax = Math.max(300, Math.ceil(max(profiles.flat().map((p) => p[4] ?? 0)) / 50) * 50)
   const single = groups.length === 1
   const f = frame({ h, yMax, x0: 0, x1: 1440, padR: single && !small ? 44 : 12, xTicks: hourTicks(0, 1440, small ? 360 : 180).map((t) => [t, G.fmtTime(t % 1440)]) })
   // bin centers plus wrap-around endpoints so the day closes at 00:00 and 24:00
@@ -449,7 +450,7 @@ function renderDaily(sel) {
   const t0 = day * 1440, t1 = t0 + span * 1440
   const rs = records.filter((r) => r.t >= t0 && r.t < t1)
   const reads = rs.filter((r) => r.k === 'h' || r.k === 's')
-  const yMax = Math.max(300, Math.ceil(Math.max(0, ...reads.map((r) => r.v)) / 50) * 50)
+  const yMax = Math.max(300, Math.ceil(max(reads.map((r) => r.v)) / 50) * 50)
   const every = span === 1 ? 180 : span <= 3 ? 360 : span <= 14 ? 1440 : 1440 * 7
   const f = frame({ h: 320, yMax, x0: t0, x1: t1, xTicks: hourTicks(t0, t1, every).map((t) => [t, span === 1 || t % 1440 ? G.fmtTime(t) : G.isoDay(G.dayOf(t)).slice(5)]) })
   let path = '', prev = null
@@ -542,7 +543,7 @@ function renderEvents(sel) {
     <div class="tile"><span class="muted">In range at +${after / 60} h</span><b>${end.length ? pct(endIn / end.length) : '–'}</b></div>
     <div class="tile"><span class="muted">Followed by a low</span><b>${pct(lows / wins.length)}</b></div></div>
     ${hint ? `<p class="muted" style="margin:.5rem 0 0">${esc(hint)}</p>` : ''}`
-  const yMax = Math.max(300, Math.ceil(Math.max(...wins.flatMap((w) => w.vals.filter((v) => v != null))) / 50) * 50)
+  const yMax = Math.max(300, Math.ceil(max(wins.flatMap((w) => w.vals.filter((v) => v != null))) / 50) * 50)
   const f = frame({ h: 320, yMax, x0: -before, x1: after, xTicks: hourTicks(-before, after, after + before > 360 ? 120 : 60).map((t) => [t, t ? `${t > 0 ? '+' : ''}${t / 60} h` : 'event']) })
   const pathOf = (vals) => { let d = '', pen = false; vals.forEach((v, j) => { if (v == null) { pen = false; return } d += `${pen ? 'L' : 'M'}${f.x(j * G.STEP - before).toFixed(1)} ${f.y(v).toFixed(1)}`; pen = true }); return d }
   const body = wins.map((w, i) => `<path data-i="${i}" d="${pathOf(w.vals)}" fill="none" stroke="var(--s1)" stroke-width="1.2" opacity="${Math.max(.12, Math.min(.5, 6 / wins.length))}"/>`).join('') +
@@ -573,7 +574,7 @@ function renderInsulin(sel) {
   const md = (k) => med(days.map((d) => totals.get(d)[k]).filter((x) => x > 0))
   html += `<div class="tiles">${tile('Rapid / day', md('r')?.toFixed(1) ?? '–', 'median units')}${tile('Long / day', md('l')?.toFixed(1) ?? '–', 'median units')}${tile('Carbs / day', md('f')?.toFixed(0) ?? '–', 'median grams')}</div>`
   if (ins.length) {
-    const yMax = Math.ceil(Math.max(...ins.map((r) => r.v)) / 5) * 5 || 5
+    const yMax = Math.ceil(max(ins.map((r) => r.v)) / 5) * 5 || 5
     const pl = 44, h = 240, x = (m) => pl + (m / 1440) * (W - pl - 16), y = (v) => 10 + (1 - v / yMax) * (h - 36)
     let s = hourTicks(0, 1440, 180).map((t) => `<line x1="${x(t)}" x2="${x(t)}" y1="10" y2="${h - 26}" stroke="var(--grid)"/><text x="${x(t)}" y="${h - 8}" text-anchor="middle">${G.fmtTime(t % 1440)}</text>`).join('')
     s += [0, yMax / 2, yMax].map((v) => `<text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('') + '<text x="4" y="14">units</text>'

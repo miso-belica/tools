@@ -8,3 +8,9 @@ This repo contains small HTML apps. HTML app is a minimalistic self-contained si
 7. Code should follow well-known best practices: Verify before you act. Ask for permission, not forgiveness. When in doubt, don't. Minimize blast radius. Principle of least astonishment.
 8. Commit finished changes and push them directly to `main` (fast-forward, no PR needed).
 9. Always add every new tool to `README.md` (name and link to the file).
+
+## Inspiration
+- https://hyperclay.com/
+- https://hostednowhere.com/how-it-works
+- https://www.evolu.dev/
+- https://htmx.org/
